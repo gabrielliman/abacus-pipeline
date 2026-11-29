@@ -18,6 +18,7 @@ from palimpzest.query.operators.scan import ContextScanOp, ScanPhysicalOp
 from palimpzest.query.operators.topk import TopKOp
 from palimpzest.query.optimizer.plan import PhysicalPlan, SentinelPlan
 from palimpzest.utils.progress import PZSentinelProgressManager
+from palimpzest.utils.trace import get_tracer
 from palimpzest.validator.validator import Validator
 
 logger = logging.getLogger(__name__)
@@ -273,9 +274,20 @@ class SentinelExecutionStrategy(BaseExecutionStrategy, ABC):
         return source_indices_to_record_sets, validation_gen_stats
 
     def _execute_op_set(self, unique_logical_op_id: str, op_inputs: list[tuple[PhysicalOperator, str | tuple, int | DataRecord | list[DataRecord] | tuple[list[DataRecord]]]]) -> tuple[dict[int, list[tuple[DataRecordSet, PhysicalOperator, bool]]], dict[str, int]]:
-        def execute_op_wrapper(operator: PhysicalOperator, source_indices: str | tuple, input: int | DataRecord | list[DataRecord] | tuple[list[DataRecord]]) -> tuple[DataRecordSet, PhysicalOperator, list[DataRecord] | list[int]]:
+        tracer = get_tracer()
+        trace_round = getattr(self, "_trace_round", None)
+
+        def execute_op_wrapper(operator: PhysicalOperator, source_indices: str | tuple, input: int | DataRecord | list[DataRecord] | tuple[list[DataRecord]], t_submit: float = 0.0) -> tuple[DataRecordSet, PhysicalOperator, list[DataRecord] | list[int]]:
+            t_start = tracer.now()
             # operator is a join
             record_set = operator(input[0], input[1]) if isinstance(operator, JoinOp) else operator(input)
+            if tracer.enabled:
+                rs = record_set[0] if isinstance(operator, JoinOp) else record_set
+                tracer.call(
+                    t_submit=t_submit, t_start=t_start, t_end=tracer.now(), record_set=rs,
+                    lop=unique_logical_op_id, op=operator.get_full_op_id(), op_name=operator.op_name(),
+                    src=str(source_indices), round=trace_round, is_llm=self._is_llm_op(operator),
+                )
             return record_set, operator, source_indices, input
 
         def get_hash(operator: PhysicalOperator, input: int | DataRecord | list[DataRecord] | tuple[list[DataRecord]]):
@@ -310,7 +322,7 @@ class SentinelExecutionStrategy(BaseExecutionStrategy, ABC):
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             # create futures
             futures = [
-                executor.submit(execute_op_wrapper, operator, source_indices, input)
+                executor.submit(execute_op_wrapper, operator, source_indices, input, tracer.now())
                 for operator, source_indices, input in final_op_inputs
             ]
 

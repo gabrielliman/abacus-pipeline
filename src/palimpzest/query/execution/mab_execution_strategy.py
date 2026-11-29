@@ -18,6 +18,7 @@ from palimpzest.query.operators.scan import ContextScanOp, ScanPhysicalOp
 from palimpzest.query.operators.topk import TopKOp
 from palimpzest.query.optimizer.plan import SentinelPlan
 from palimpzest.utils.progress import create_progress_manager
+from palimpzest.utils.trace import get_tracer
 from palimpzest.validator.validator import Validator
 
 logger = logging.getLogger(__name__)
@@ -701,7 +702,11 @@ class MABExecutionStrategy(SentinelExecutionStrategy):
         ) -> SentinelPlanStats:
         # sample records and operators and update the frontiers
         samples_drawn, sampling_cost = 0, 0.0
+        tracer = get_tracer()
+        self._trace_round = -1
         while not self._compute_termination_condition(samples_drawn, sampling_cost):
+            self._trace_round += 1
+            tracer.emit("mark", name="round_start", round=self._trace_round, t=tracer.now(), samples_drawn=samples_drawn)
             # pre-compute the set of source indices which will need to be sampled
             source_indices_to_sample = set()
             for op_frontier in op_frontiers.values():
@@ -734,7 +739,8 @@ class MABExecutionStrategy(SentinelExecutionStrategy):
                     continue
 
                 # run sampled operators on sampled inputs and update the number of samples drawn
-                source_indices_to_record_set_tuples, num_llm_ops = self._execute_op_set(unique_logical_op_id, frontier_op_inputs)
+                with tracer.phase("exec", lop=unique_logical_op_id, round=self._trace_round, n_inputs=len(frontier_op_inputs)):
+                    source_indices_to_record_set_tuples, num_llm_ops = self._execute_op_set(unique_logical_op_id, frontier_op_inputs)
                 samples_drawn += num_llm_ops
 
                 # score the quality of each generated output
@@ -742,7 +748,8 @@ class MABExecutionStrategy(SentinelExecutionStrategy):
                     source_indices: [(record_set, op) for record_set, op, _ in record_set_tuples]
                     for source_indices, record_set_tuples in source_indices_to_record_set_tuples.items()
                 }
-                source_indices_to_all_record_sets, val_gen_stats = self._score_quality(validator, source_indices_to_all_record_sets)
+                with tracer.phase("score", lop=unique_logical_op_id, round=self._trace_round):
+                    source_indices_to_all_record_sets, val_gen_stats = self._score_quality(validator, source_indices_to_all_record_sets)
 
                 # update the progress manager with validation cost
                 self.progress_manager.incr_overall_progress_cost(val_gen_stats.cost_per_record)
@@ -775,12 +782,17 @@ class MABExecutionStrategy(SentinelExecutionStrategy):
                         if op.get_full_op_id() not in full_op_id_to_source_indices_processed:
                             full_op_id_to_source_indices_processed[op.get_full_op_id()] = set()
                         full_op_id_to_source_indices_processed[op.get_full_op_id()].add(source_indices)
-                op_frontiers[unique_logical_op_id].update_frontier(unique_logical_op_id, plan_stats, full_op_id_to_source_indices_processed)
+                with tracer.phase("update_frontier", lop=unique_logical_op_id, round=self._trace_round):
+                    op_frontiers[unique_logical_op_id].update_frontier(unique_logical_op_id, plan_stats, full_op_id_to_source_indices_processed)
+                tracer.emit("mark", name="frontier", lop=unique_logical_op_id, round=self._trace_round, t=tracer.now(),
+                            frontier=[op.get_full_op_id() for op in op_frontiers[unique_logical_op_id].get_frontier_ops()])
 
                 # if the operator is a non-llm filter which has filtered out records, remove those records from
                 # all downstream operators' full_op_id_to_sources_not_processed
                 if isinstance(op_set[0], NonLLMFilter) and next_unique_logical_op_id is not None:
                     self._remove_filtered_records_from_downstream_ops(topo_idx, plan, op_frontiers, source_indices_to_all_record_sets)
+
+        tracer.emit("mark", name="sampling_done", t=tracer.now(), rounds=self._trace_round + 1, samples_drawn=samples_drawn, sampling_cost=sampling_cost)
 
         # finalize plan stats
         plan_stats.finish()
