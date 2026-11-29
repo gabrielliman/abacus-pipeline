@@ -1,0 +1,5 @@
+camp1c250-cuad-s0	ABACUS_STEPS=cuad ABACUS_SUITE=polyaxon/suites/camp1c250_cuad_s0.tsv ABACUS_TIMEOUT=10800 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
+camp1c250-cuad-s1	ABACUS_STEPS=cuad ABACUS_SUITE=polyaxon/suites/camp1c250_cuad_s1.tsv ABACUS_TIMEOUT=10800 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
+camp1c250-cuad-s2	ABACUS_STEPS=cuad ABACUS_SUITE=polyaxon/suites/camp1c250_cuad_s2.tsv ABACUS_TIMEOUT=10800 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
+camp1c250-cuad-s3	ABACUS_STEPS=cuad ABACUS_SUITE=polyaxon/suites/camp1c250_cuad_s3.tsv ABACUS_TIMEOUT=10800 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
+camp1c250-cuad-s4	ABACUS_STEPS=cuad ABACUS_SUITE=polyaxon/suites/camp1c250_cuad_s4.tsv ABACUS_TIMEOUT=10800 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
