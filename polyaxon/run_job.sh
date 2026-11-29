@@ -177,4 +177,7 @@ for step in ${STEPS//,/ }; do
     *) echo "unknown step $step" ;;
   esac
 done
+# single bundle: per-file artifact downloads have dropped run directories (smoke2, smoke3)
+( cd "$RESULTS" && tar -czf bundle.tar.gz --exclude=bundle.tar.gz $(ls -d cuad biodex synthetic saturation_*.jsonl vllm_metrics.tsv gpu_util.csv environment.txt 2>/dev/null) \
+  && echo "bundle: $(du -h bundle.tar.gz | cut -f1), $(tar -tzf bundle.tar.gz | wc -l) entries" )
 echo "end $(date -u +%FT%TZ)"
