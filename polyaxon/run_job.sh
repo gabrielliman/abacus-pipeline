@@ -153,6 +153,23 @@ for step in ${STEPS//,/ }; do
         tail -12 "$out/stdout.log"
       done < "$SUITE"
       ;;
+    biodex)
+      # datasets go to the shared cache (downloaded once), models stay offline
+      export HF_DATASETS_CACHE="$SHARED_CACHE/datasets" HF_DATASETS_OFFLINE=0
+      [ -f "$ROOT/data/reaction_terms.txt" ] || { echo "data/reaction_terms.txt missing (submit with ABACUS_DATA_DIR)"; exit 5; }
+      SUITE="${ABACUS_BIODEX_SUITE:?ABACUS_BIODEX_SUITE required for the biodex step}"
+      while IFS=$'\t' read -r name args; do
+        [ -z "$name" ] || [[ $name = \#* ]] && continue
+        out="$RESULTS/biodex/$name"; mkdir -p "$out"
+        echo "---- biodex run $name: $args ($(date -u +%T))"
+        t0=$(date +%s)
+        ( cd "$out" && eval "PZ_PRINT_FINAL_PLAN=1 PZ_TRACE_PATH='$out/trace.jsonl' python '$ROOT/abacus-research/biodex-demo.py' \
+            --vllm-models '$VLLM_MODELS_ARG' --local-index '$ROOT/data/reaction_terms.txt:$WORK/chroma-biodex-local' \
+            --exp-name '$name' $args" ) > "$out/stdout.log" 2>&1 < /dev/null
+        echo "---- biodex run $name exit=$? wall=$(( $(date +%s) - t0 ))s"
+        tail -12 "$out/stdout.log"
+      done < "$SUITE"
+      ;;
     *) echo "unknown step $step" ;;
   esac
 done

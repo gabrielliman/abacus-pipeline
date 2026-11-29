@@ -92,21 +92,28 @@ def report(events, max_workers: int, q: float) -> dict:
         lb_ssp_inf = max(lb_ssp_inf, max(chains) if chains else 0.0)
     lb = max(lb_pipe, lb_work)
 
+    pipelined = any(m["name"] == "pipelined_config" for m in marks)
+    if pipelined:
+        # barriers of different rounds overlap and call durations include contention, so the barrier-based
+        # tail and lower-bound metrics are only meaningful for traces of the sequential MAB
+        tail_time = lb_pipe = lb_ssp_inf = lb = float("nan")
+
     return {
+        "trace_kind": "pipelined" if pipelined else "sequential",
         "n_calls": len(calls),
         "n_llm_calls": len(llm_calls),
         "rounds": len(rounds),
         "sampling_time": sampling_time,
         "phase_time": dict(phase_time),
         "tail_time": tail_time,
-        "tail_frac": tail_time / sampling_time if sampling_time else 0.0,
+        "tail_frac": tail_time / sampling_time if sampling_time else float("nan"),
         "peak_inflight": peak,
         "mean_inflight": mean_inflight,
         "low_concurrency_frac": low_time / sampling_time if sampling_time else 0.0,
         "lb_record_pipeline": lb_pipe,
         "lb_work": lb_work,
         "lb_rounds_overlapped": lb_ssp_inf,
-        "speedup_bound_overlapped": sampling_time / max(lb_ssp_inf, lb_work) if max(lb_ssp_inf, lb_work) > 0 else float("nan"),
+        "speedup_bound_overlapped": float("nan") if pipelined else (sampling_time / max(lb_ssp_inf, lb_work) if max(lb_ssp_inf, lb_work) > 0 else float("nan")),
         "speedup_bound": sampling_time / lb if lb > 0 else float("nan"),
         "lop_order": lop_order,
     }

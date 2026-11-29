@@ -7,8 +7,13 @@ import chromadb
 import datasets
 from chromadb.utils.embedding_functions.openai_embedding_function import OpenAIEmbeddingFunction
 
+import sys
+
 import palimpzest as pz
 from palimpzest.constants import Model
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline_bench"))
+from local_models import add_local_model_args, parse_vllm_models  # noqa: E402
 
 biodex_entry_cols = [
     {"name": "pmid", "type": str, "desc": "The PubMed ID of the medical paper"},
@@ -265,6 +270,10 @@ if __name__ == "__main__":
         help="Quality threshold",
     )
 
+    parser.add_argument("--test-examples", default=250, type=int, help="Number of test examples")
+    parser.add_argument("--local-index", default=None, type=str,
+                        help="<reaction_terms.txt>:<persist dir>: use a local sentence-transformers Chroma index instead of OpenAI embeddings")
+    add_local_model_args(parser)
     args = parser.parse_args()
 
     # create directory for profiling data
@@ -322,12 +331,17 @@ if __name__ == "__main__":
     train_dataset = {train_dataset.id: train_dataset}
 
     # load index [text-embedding-3-small]
-    chroma_client = chromadb.PersistentClient(".chroma-biodex")
-    openai_ef = OpenAIEmbeddingFunction(
-        api_key=os.environ["OPENAI_API_KEY"],
-        model_name="text-embedding-3-small",
-    )
-    index = chroma_client.get_collection("biodex-reaction-terms", embedding_function=openai_ef)
+    if args.local_index:
+        from local_index import build_or_load
+        terms_path, persist_dir = args.local_index.split(":", 1)
+        index = build_or_load(terms_path, persist_dir)
+    else:
+        chroma_client = chromadb.PersistentClient(".chroma-biodex")
+        openai_ef = OpenAIEmbeddingFunction(
+            api_key=os.environ["OPENAI_API_KEY"],
+            model_name="text-embedding-3-small",
+        )
+        index = chroma_client.get_collection("biodex-reaction-terms", embedding_function=openai_ef)
 
     def search_func(index: chromadb.Collection, query: list[list[float]], k: int) -> list[str]:
         # execute query with embeddings
@@ -355,7 +369,7 @@ if __name__ == "__main__":
         return {"reaction_labels": final_sorted_results[:k]}
 
     # construct plan
-    plan = BiodexDataset(split="test", num_samples=250, shuffle=True, seed=seed)
+    plan = BiodexDataset(split="test", num_samples=args.test_examples, shuffle=True, seed=seed)
     plan = plan.sem_map(biodex_reactions_cols)
     plan = plan.sem_topk(
         index=index,
@@ -366,7 +380,7 @@ if __name__ == "__main__":
     plan = plan.sem_map(biodex_ranked_reactions_labels_cols, depends_on=["title", "abstract", "fulltext", "reaction_labels"])
 
     # set models
-    models = [Model.GPT_4o_MINI] if args.gpt4_mini_only else [
+    models = parse_vllm_models(args.vllm_models, args.vllm_max_tokens) if args.vllm_models else [Model.GPT_4o_MINI] if args.gpt4_mini_only else [
         Model.GPT_4o,
         Model.GPT_4o_MINI,
         Model.LLAMA3_1_8B,
@@ -382,7 +396,7 @@ if __name__ == "__main__":
         sentinel_execution_strategy=sentinel_execution_strategy,
         execution_strategy=execution_strategy,
         use_final_op_quality=True,
-        max_workers=64,
+        max_workers=args.max_workers,
         verbose=verbose,
         available_models=models,
         allow_bonded_query=True,
@@ -397,6 +411,7 @@ if __name__ == "__main__":
         seed=seed,
         exp_name=exp_name,
         priors=priors,
+        **({"pipeline_mode": args.pipeline_mode, "ssp_staleness": args.ssp_staleness} if args.pipeline_mode else {}),
     )
 
     data_record_collection = plan.optimize_and_run(config=config, train_dataset=train_dataset, validator=validator)
@@ -429,7 +444,7 @@ if __name__ == "__main__":
 
     # score output
     test_dataset = datasets.load_dataset("BioDEX/BioDEX-Reactions", split="test").to_pandas()
-    test_dataset = test_dataset.sample(n=250, random_state=seed).to_dict(orient="records")
+    test_dataset = test_dataset.sample(n=args.test_examples, random_state=seed).to_dict(orient="records")
 
     # construct mapping from pmid --> label (field, value) pairs
     def compute_target_record(entry):

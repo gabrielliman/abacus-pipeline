@@ -22,6 +22,8 @@ mkdir -p "$STAGE/abacus-research" "$STAGE/polyaxon"
 rsync -a --exclude __pycache__ "$REPO/abacus-research/"{cuad-demo.py,cuad_data_loader.py,setup_cuad_data.py,biodex-demo.py,pipeline_bench} "$STAGE/abacus-research/"
 rsync -a "$HERE/run_job.sh" "$HERE/abacus.yaml" "$STAGE/polyaxon/"
 [ -d "$HERE/suites" ] && rsync -a "$HERE/suites" "$STAGE/polyaxon/"
+# ABACUS_DATA_DIR: local data files shipped with the job (not in git, e.g. BioDEX reaction terms, MedDRA-licensed)
+if [ -n "${ABACUS_DATA_DIR:-}" ]; then rsync -a "$ABACUS_DATA_DIR/" "$STAGE/data/"; fi
 
 # Polyaxon's default upload ignore list contains `lib`, which would drop src/palimpzest/core/lib: use our own list
 printf '__pycache__/\n*.pyc\n*.egg-info/\n' > "$STAGE/.polyaxonignore"
