@@ -1,0 +1,52 @@
+# Pipelined MAB (Abacus): notas do experimento
+
+## O que foi implementado
+- `src/palimpzest/query/execution/pipelined_mab_execution_strategy.py`: `sentinel_execution_strategy="pipelined"`.
+  - `pipeline_mode`: `rec` (encaminha o registro quando todas as chamadas do operador sobre ele terminam, com a
+    mesma entrada do sequencial), `stream` (encaminha a saída do campeão assim que ele termina), `spec` (como
+    `stream`, mas re-executa o downstream se a melhor saída final for outra; o retrabalho gasta orçamento).
+  - `ssp_staleness=s`: até s+1 rodadas em voo (SSP). `ssp` é alias de `rec` com s>=1.
+  - Pares (op, registro) planejados no início da rodada são reservados (nada é amostrado duas vezes); o orçamento
+    conta chamadas feitas + submetidas + planejadas, então a ultrapassagem é limitada a uma rodada, como no sequencial.
+  - Planos com join/aggregate caem no MAB sequencial.
+- Tracing: `PZ_TRACE_PATH=<arquivo>` grava JSONL por chamada (submit/start/end, op, modelo, tokens) e por fase.
+  `trace_report.py` mede cauda nas barreiras e limites de speedup (só vale para traces sequenciais).
+- `synthetic.py`: map -> filter -> map com LLM simulado (latência lognormal por modelo, acurácia por modelo e
+  dependência da entrada upstream). `summarize.py`: comparação pareada por seed (speedup com IC bootstrap,
+  diferença de qualidade com não-inferioridade, concordância de plano).
+
+## Garantias verificadas (tests/pytest/test_pipelined_mab.py)
+- `rec` com staleness 0 reproduz exatamente as decisões do MAB sequencial (mesma sequência de fronteiras por
+  operador, mesmo plano, mesmas amostras). Confirmado também em 10 seeds no sintético.
+- Orçamento: ultrapassagem < chamadas LLM da última rodada lançada.
+
+## Achados até agora
+1. Sintético, 10 seeds, orçamento 60 (antes da correção de orçamento planejado):
+   `rec` 1,02x (sem perda); `stream` 1,09x; `spec` 1,14x (não inferior, 80% mesmo plano);
+   rodadas sobrepostas ~1,7-2,2x mas plano igual em só 20-50% dos seeds e queda média de 2-6 pontos de acurácia
+   (não inferioridade com delta=0,03 não confirmada). Trade-off central: velocidade vs. decisões do MAB com
+   informação defasada.
+2. Só remover a barreira entre registros quase não ajuda: após a 1a rodada cada rodada amostra poucos registros,
+   e o tempo é dominado pela cadeia por registro (máximo entre os k ops em cada operador).
+3. vLLM em H200 (smoke1, `0199a86a`): cada modelo isolado tem muita folga (c=1 -> 64: latência 1,4-1,6x,
+   throughput ~40x). Três processos vLLM na mesma GPU: latência 2,8-4,1x pior mesmo com 1 requisição por modelo
+   (time-slicing entre processos); throughput somado em c=64 cai de 278 para 80 req/s. `nvidia-smi` mostra 93% de
+   "utilização" e engana. Implicação: com vários modelos numa GPU, pipelinar aumenta a contenção entre modelos;
+   comparar com 1 modelo por GPU.
+
+## Desvios em relação ao artigo (declarar no paper)
+- Modelos locais (vLLM, Qwen2.5-Instruct 1,5B/7B/14B na fase de 1 GPU) em vez de GPT-4o/4o-mini/Llama via API.
+- Custo: modelos locais custam $0; usamos custo-proxy por tamanho (`local_models.py`: 0,05 + 0,02*B dólares por
+  milhão de tokens), só relevante para políticas com custo.
+- BioDEX: índice Chroma local com `all-MiniLM-L6-v2` em vez de `text-embedding-3-small`; o top-k deixa de ser
+  op LLM e sai do espaço de busca do MAB (os maps continuam). Termos de reação (MedDRA) não vão para o git.
+- CUAD: usamos `--mode separate-converts` (cadeia de maps; no modo padrão há um único map e nada a pipelinar),
+  com `--num-categories` para controlar a profundidade.
+- Bug do palimpzest corrigido (`ReorderConverts` não recalculava schemas ao trocar maps independentes; o plano final
+  falhava com "Field required"). Afeta o sequencial também; teste em `tests/pytest/test_reorder_schemas.py`.
+
+## Runs (uuid em polyaxon/runs.tsv; resultados em /mnt/scratch/nunes/abacus/results/)
+- smoke1 `0199a86a`: saturação vLLM ok; sintético/CUAD falharam (upload sem `core/lib`, corrigido).
+- smoke2 `eca74602`: CUAD falhou no plano final (bug ReorderConverts) no MAB e no pipelined.
+- debug-cuad1 `55b2a86f`: plano final impresso + contexto do erro -> diagnóstico do bug.
+- bx-smoke1 `0f7cd622`: BioDEX falhou no download do dataset (HF offline), corrigido.
