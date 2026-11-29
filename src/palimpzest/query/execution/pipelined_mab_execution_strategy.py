@@ -114,6 +114,7 @@ class _RoundState:
     planned: list[bool] = field(default_factory=list)
     own_sources: list[set] = field(default_factory=list)
     fully_planned: bool = True
+    new_samples: int = 0
 
 
 class PipelinedMABExecutionStrategy(MABExecutionStrategy):
@@ -192,6 +193,8 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         return [r for r, rs in self._rounds.items() if not rs.done]
 
     def _maybe_launch_rounds(self) -> None:
+        if self._stop:
+            return
         if self.pipeline_mode == "wave":
             self._wave_advance()
             return
@@ -428,6 +431,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
             if is_llm:
                 self._inflight_llm -= 1
                 self._samples_drawn += 1
+                rs.new_samples += 1
                 self.progress_manager.incr(lop, num_samples=1, total_cost=record_set.get_total_cost())
             self.cache[self._cache_key(op, input)] = (record_set, op)
             self._plan_stats.add_record_op_stats(lop, record_set.record_op_stats)
@@ -537,4 +541,9 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
                 self._remove_filtered_records_from_downstream_ops(topo_idx, self._plan, self._frontiers, source_indices_to_record_sets)
         if all(rs.lop_done):
             rs.done = True
+            # as in the sequential MAB: a round without new samples leaves the state unchanged, stop launching rounds
+            # (wave mode starts the next round early, so the empty round need not be the latest one; that next round
+            # sees the same state and draws nothing either)
+            if rs.new_samples == 0 and (self.pipeline_mode == "wave" or rs.r == self._next_round - 1):
+                self._stop = True
             self._tracer.emit("mark", name="round_done", round=rs.r, t=self._tracer.now(), samples_drawn=self._samples_drawn)

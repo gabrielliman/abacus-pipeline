@@ -16,12 +16,12 @@ import synthetic  # noqa: E402
 BUDGET = 40
 
 
-def run(tmp_path, name, strategy="mab", mode=None, staleness=0, seed=0):
+def run(tmp_path, name, strategy="mab", mode=None, staleness=0, seed=0, budget=BUDGET):
     trace = tmp_path / f"{name}.jsonl"
     os.environ["PZ_TRACE_PATH"] = str(trace)
     try:
         args = synthetic.parse_args([
-            "--sentinel-strategy", strategy, "--budget", str(BUDGET), "--seed", str(seed),
+            "--sentinel-strategy", strategy, "--budget", str(budget), "--seed", str(seed),
             "--latency-scale", "0.02", "--val-examples", "12", "--test-examples", "12", "--max-workers", "16",
         ] + (["--pipeline-mode", mode, "--ssp-staleness", str(staleness)] if mode else []))
         res = synthetic.run(args)
@@ -97,3 +97,15 @@ def test_wave_overlaps_rounds(tmp_path):
     out = run(tmp_path, "wave", strategy="pipelined", mode="wave")
     early = [e for e in out.events if e.get("name") == "round_start" and e.get("early")]
     assert len(early) >= 1
+
+
+@pytest.mark.parametrize("mode", [None, "rec", "wave", "stream"])
+def test_terminates_when_sample_space_is_exhausted(tmp_path, mode):
+    # budget far above the (operator, record) space: an LLM filter drops records that downstream operators keep
+    # requesting, so rounds stop drawing samples; the MAB used to loop forever here
+    seq = run(tmp_path, "seq-big", budget=10_000)
+    out = run(tmp_path, f"big-{mode}", strategy="pipelined" if mode else "mab", mode=mode, budget=10_000)
+    assert sampling_done(out.events)["samples_drawn"] < 10_000
+    if mode in ("rec", "wave"):
+        assert frontier_updates(out.events) == frontier_updates(seq.events)
+        assert out.res["plan_str"] == seq.res["plan_str"]

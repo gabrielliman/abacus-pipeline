@@ -728,6 +728,7 @@ class MABExecutionStrategy(SentinelExecutionStrategy):
                 source_indices_to_sample.update(source_indices)
 
             # execute operator sets in sequence
+            samples_at_round_start = samples_drawn
             for topo_idx, (logical_op_id, op_set) in enumerate(plan):
                 # compute unique logical op id within plan
                 unique_logical_op_id = f"{topo_idx}-{logical_op_id}"
@@ -806,6 +807,11 @@ class MABExecutionStrategy(SentinelExecutionStrategy):
                 if isinstance(op_set[0], NonLLMFilter) and next_unique_logical_op_id is not None:
                     self._remove_filtered_records_from_downstream_ops(topo_idx, plan, op_frontiers, source_indices_to_all_record_sets)
 
+            # a round without new samples leaves the state unchanged, so every later round would be identical: stop.
+            # (Happens when downstream operators keep requesting records that an upstream LLM filter dropped, once
+            # everything else has been sampled; previously an infinite loop.)
+            if samples_drawn == samples_at_round_start:
+                break
         tracer.emit("mark", name="sampling_done", t=tracer.now(), rounds=self._trace_round + 1, samples_drawn=samples_drawn, sampling_cost=sampling_cost)
 
         # finalize plan stats
