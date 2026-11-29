@@ -57,6 +57,11 @@
   rodada sem amostras novas (sequencial e pipelined). Não afeta CUAD/BioDEX (sem filtro LLM, espaço >> orçamento);
   os jobs do camp1 submetidos antes da correção (cuad-s0, bx-s0, cuad-s1) rodaram sem ela.
 
+- vLLM: `extract_usage_stats` descartava os tokens de entrada (custo = só saída; trace sem tokens de entrada). Agora
+  os tokens são registrados; entram no custo só com `PZ_VLLM_INPUT_COST=1` (desligado no camp1 para manter a
+  contabilidade igual entre jobs; ligar nas próximas campanhas). Jobs submetidos antes de 2026-11-29 23:45 UTC não têm
+  tokens de entrada no trace.
+
 ## Desvios em relação ao artigo (declarar no paper)
 - Modelos locais (vLLM, Qwen2.5-Instruct 1,5B/7B/14B na fase de 1 GPU) em vez de GPT-4o/4o-mini/Llama via API.
 - Custo: modelos locais custam $0; usamos custo-proxy por tamanho (`local_models.py`: 0,05 + 0,02*B dólares por

@@ -424,8 +424,12 @@ class Generator(Generic[ContextType, InputType]):
                     + cache_creation_tokens * usd_per_cache_creation_token
                 )
 
+            # vLLM prompt tokens used to be dropped (cost = output tokens only); keep that accounting unless asked
+            cost_input_text_tokens = input_text_tokens
+            if self.gemini_client is None and self.model.is_vllm_model() and os.environ.get("PZ_VLLM_INPUT_COST", "0") != "1":
+                cost_input_text_tokens = 0
             total_cost = (
-                input_text_tokens * usd_per_input_token
+                cost_input_text_tokens * usd_per_input_token
                 + input_audio_tokens * usd_per_audio_input_token
                 + input_image_tokens * usd_per_image_input_token
                 + cache_cost

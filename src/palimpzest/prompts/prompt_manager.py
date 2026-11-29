@@ -131,8 +131,10 @@ class PromptManager:
 
         elif self.model.is_vllm_model():
             # vLLM does not seem to provide cache statistics through litellm, so we currently have no way
-            # to extract cache read/creation tokens for vLLM models.
-            pass
+            # to extract cache read/creation tokens for vLLM models. The prompt tokens were dropped here before
+            # (input_text_tokens stayed 0); they are now reported, and only enter the cost when PZ_VLLM_INPUT_COST=1
+            # (see Generator), so that runs with the old cost accounting stay comparable.
+            stats["input_text_tokens"] = usage.get("prompt_tokens") or 0
 
         # all other models (assume caching not supported)
         else:
