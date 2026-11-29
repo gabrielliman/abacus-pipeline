@@ -54,6 +54,10 @@ class QueryProcessorConfig(BaseModel):
     priors: dict | None = Field(default=None)
     dont_use_priors: bool = Field(default=False)
 
+    # pipelined sentinel execution (sentinel_execution_strategy="pipelined"); see pipelined_mab_execution_strategy.py
+    pipeline_mode: str | None = Field(default=None)
+    ssp_staleness: int = Field(default=0)
+
     def to_dict(self) -> dict:
         """Convert the config to a dict representation."""
         return self.model_dump()

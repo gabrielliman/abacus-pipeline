@@ -19,6 +19,8 @@ exec > >(tee -a "$RESULTS/run.log") 2>&1
 echo "start $(date -u +%FT%TZ) run_uuid=${ABACUS_RUN_UUID:-?} results=$RESULTS"
 
 pip install -q -e . --no-deps 2>&1 | grep -v "notice" || true
+python -c "import palimpzest, palimpzest.core.lib.schemas, palimpzest.query.execution.pipelined_mab_execution_strategy" \
+  || { echo "palimpzest import failed (incomplete upload?)"; exit 2; }
 ulimit -Sn 65535 2>/dev/null || ulimit -Sn "$(ulimit -Hn)" 2>/dev/null || true
 
 # Private HF_HOME of symlinks to the shared cluster cache (read-only use), as in prism-research/polyaxon.

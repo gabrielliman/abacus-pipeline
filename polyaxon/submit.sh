@@ -23,6 +23,8 @@ rsync -a --exclude __pycache__ "$REPO/abacus-research/"{cuad-demo.py,cuad_data_l
 rsync -a "$HERE/run_job.sh" "$HERE/abacus.yaml" "$STAGE/polyaxon/"
 [ -d "$HERE/suites" ] && rsync -a "$HERE/suites" "$STAGE/polyaxon/"
 
+# Polyaxon's default upload ignore list contains `lib`, which would drop src/palimpzest/core/lib: use our own list
+printf '__pycache__/\n*.pyc\n*.egg-info/\n' > "$STAGE/.polyaxonignore"
 { git -C "$REPO" rev-parse HEAD; git -C "$REPO" status --porcelain | grep -q . && echo dirty; } > "$STAGE/GIT_REV" 2>/dev/null || true
 JOB_TIMEOUT=$(echo "${ABACUS_JOB_ENV:-}" | grep -o "ABACUS_TIMEOUT=[0-9]*" | cut -d= -f2 || true)
 PLX_TIMEOUT=$(( ${JOB_TIMEOUT:-5400} + 1800 + ${ABACUS_QUEUE_WAIT:-43200} ))

@@ -1,0 +1,406 @@
+"""
+Pipelined / asynchronous variant of Abacus' MAB sentinel execution.
+
+The sequential MAB (`MABExecutionStrategy._execute_sentinel_plan`) processes logical operators in topological order
+with a barrier per operator and per round: every (frontier operator, record) call of operator i must finish and be
+scored before operator i+1 starts. Stragglers (the latency tail) therefore block downstream optimization.
+
+This strategy removes those barriers with a single event loop over individual calls:
+
+* Rounds keep the MAB's structure. At round start, the set of sampled records S and every operator's
+  (physical operator, record) pairs are computed. This is exactly what the sequential version would compute,
+  because an operator's frontier is only updated after its own round finishes.
+* A record s is forwarded from operator i to operator i+1 according to `pipeline_mode`:
+    - "rec":    when all of operator i's calls on s have finished and been scored. The downstream input is the
+                highest-quality output (`pick_highest_quality_output`), i.e. the same input as the sequential
+                version, so with `ssp_staleness=0` the MAB makes the *same decisions*; only the cross-record barrier
+                is removed.
+    - "stream": as soon as the current champion (max-quality operator) of i finishes s, or the first call on s if
+                the champion did not run on s. Later outputs only feed the bandit statistics.
+    - "spec":   like "stream", but when all calls on s finish and the best output differs from the forwarded one,
+                the downstream work on s is invalidated and re-executed on the best input. Re-execution spends
+                sample budget.
+* `ssp_staleness` = s lets up to s+1 rounds be in flight: round r+1 may start before round r finished
+  (stale-synchronous parallel). New rounds are planned from the frontiers as they are at launch time, and
+  (operator, record) pairs already planned are reserved so they are not sampled twice.
+* Each operator's frontier is updated when that operator finishes a round, as in the sequential version.
+
+Only linear plans of scan / convert / filter / top-k (and other single-input operators) are pipelined; plans with
+joins or aggregates fall back to the sequential MAB.
+"""
+from __future__ import annotations
+
+import logging
+from collections import defaultdict, deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+
+from palimpzest.core.elements.records import DataRecordSet
+from palimpzest.core.models import SentinelPlanStats
+from palimpzest.query.execution.mab_execution_strategy import MABExecutionStrategy, OpFrontier
+from palimpzest.query.operators.aggregate import AggregateOp
+from palimpzest.query.operators.filter import NonLLMFilter
+from palimpzest.query.operators.join import JoinOp
+from palimpzest.query.operators.physical import PhysicalOperator
+from palimpzest.query.optimizer.plan import SentinelPlan
+from palimpzest.utils.trace import get_tracer
+from palimpzest.validator.validator import Validator
+
+logger = logging.getLogger(__name__)
+
+PIPELINE_MODES = ("rec", "stream", "spec")
+
+
+class PipelinedOpFrontier(OpFrontier):
+    """OpFrontier that can reserve (operator, source_indices) pairs planned by in-flight rounds."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reserved: dict[str, set] = {full_op_id: set() for full_op_id in self.full_op_id_to_sources_processed}
+
+    def _get_op_source_indices_pairs(self):
+        # identical to OpFrontier._get_op_source_indices_pairs, except that reserved pairs count as sampled
+        if not self.is_llm_op and len(self.frontier_ops) == 1:
+            return [(self.frontier_ops[0], None)]
+
+        op_source_indices_pairs = []
+        for op in self.frontier_ops:
+            full_op_id = op.get_full_op_id()
+            reserved = self.reserved.get(full_op_id, set())
+            new_operator = self.full_op_id_to_sources_processed[full_op_id] == set() and not reserved
+            samples_per_root_dataset = self.j if new_operator else 1
+            num_samples = samples_per_root_dataset ** len(self.root_dataset_ids)
+            candidates = [s for s in self.full_op_id_to_sources_not_processed[full_op_id] if s not in reserved]
+            for source_indices in candidates[:num_samples]:
+                op_source_indices_pairs.append((op, source_indices))
+
+        return op_source_indices_pairs
+
+    def reserve(self, op: PhysicalOperator, source_indices) -> None:
+        self.reserved.setdefault(op.get_full_op_id(), set()).add(source_indices)
+
+    def unreserve(self, op: PhysicalOperator, source_indices) -> None:
+        self.reserved.get(op.get_full_op_id(), set()).discard(source_indices)
+
+
+@dataclass
+class _RoundState:
+    r: int
+    source_indices: set
+    # per topo idx: source_indices -> list of operators planned on it
+    pairs: list[dict] = field(default_factory=list)
+    max_quality_op: list[PhysicalOperator | None] = field(default_factory=list)
+    # per topo idx: source_indices -> generation counter (bumped when spec invalidates downstream work)
+    gen: list[dict] = field(default_factory=list)
+    outstanding: list[dict] = field(default_factory=list)
+    results: list[dict] = field(default_factory=list)
+    forwarded: list[dict] = field(default_factory=list)
+    resolved: list[set] = field(default_factory=list)
+    # per topo idx: full_op_id -> source_indices processed since the last frontier update
+    processed_pending: list[dict] = field(default_factory=list)
+    executed_any: list[bool] = field(default_factory=list)
+    lop_done: list[bool] = field(default_factory=list)
+    done: bool = False
+
+
+class PipelinedMABExecutionStrategy(MABExecutionStrategy):
+    op_frontier_cls = PipelinedOpFrontier
+
+    def __init__(self, *args, pipeline_mode: str | None = None, ssp_staleness: int = 0, **kwargs):
+        super().__init__(*args, **kwargs)
+        mode = pipeline_mode or "rec"
+        if mode == "ssp":  # alias: record-level forwarding with overlapping rounds
+            mode = "rec"
+            ssp_staleness = max(1, ssp_staleness)
+        if mode not in PIPELINE_MODES:
+            raise ValueError(f"pipeline_mode must be one of {PIPELINE_MODES} (or 'ssp'); got {pipeline_mode}")
+        self.pipeline_mode = mode
+        self.ssp_staleness = max(0, int(ssp_staleness))
+        self.num_rollbacks = 0
+
+    # ------------------------------------------------------------------ plan support
+    def _is_pipelinable(self, plan: SentinelPlan, lops: list[str]) -> bool:
+        for (_, op_set), lop in zip(plan, lops):
+            if isinstance(op_set[0], (JoinOp, AggregateOp)):
+                return False
+            if len(plan.get_source_unique_logical_op_ids(lop)) > 1:
+                return False
+        return True
+
+    # ------------------------------------------------------------------ main loop
+    def _execute_sentinel_plan(
+            self,
+            plan: SentinelPlan,
+            op_frontiers: dict[str, OpFrontier],
+            validator: Validator,
+            plan_stats: SentinelPlanStats,
+        ) -> SentinelPlanStats:
+        lops = [f"{topo_idx}-{logical_op_id}" for topo_idx, (logical_op_id, _) in enumerate(plan)]
+        if not self._is_pipelinable(plan, lops):
+            logger.warning("Plan has joins/aggregates or multiple inputs; falling back to sequential MAB sampling")
+            return super()._execute_sentinel_plan(plan, op_frontiers, validator, plan_stats)
+
+        self._plan, self._lops, self._frontiers = plan, lops, op_frontiers
+        self._validator, self._plan_stats = validator, plan_stats
+        self._op_sets = [op_set for _, op_set in plan]
+        self._samples_drawn = 0
+        self._inflight_llm = 0
+        self._rounds: dict[int, _RoundState] = {}
+        self._next_round = 0
+        self._ready: deque = deque()
+        self._futures: set[Future] = set()
+        self._tracer = get_tracer()
+        self._tracer.emit("mark", name="pipelined_config", t=self._tracer.now(), mode=self.pipeline_mode, staleness=self.ssp_staleness)
+
+        with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
+            self._pool = pool
+            self._maybe_launch_rounds()
+            while self._futures or self._ready:
+                while self._ready:
+                    self._on_call_done(*self._ready.popleft())
+                    self._maybe_launch_rounds()
+                if not self._futures:
+                    continue
+                done, _ = wait(self._futures, return_when=FIRST_COMPLETED)
+                for future in done:
+                    self._futures.discard(future)
+                    self._on_call_done(*future.result())
+                self._maybe_launch_rounds()
+
+        sampling_cost = plan_stats.get_total_cost_so_far()
+        self._tracer.emit("mark", name="sampling_done", t=self._tracer.now(), rounds=self._next_round,
+                          samples_drawn=self._samples_drawn, sampling_cost=sampling_cost, rollbacks=self.num_rollbacks)
+        plan_stats.finish()
+        return plan_stats
+
+    # ------------------------------------------------------------------ rounds
+    def _active_rounds(self) -> list[int]:
+        return [r for r, rs in self._rounds.items() if not rs.done]
+
+    def _maybe_launch_rounds(self) -> None:
+        while True:
+            active = self._active_rounds()
+            if active and self._next_round - min(active) > self.ssp_staleness:
+                return
+            # account for LLM calls already planned by in-flight rounds so overlapping rounds do not overshoot
+            sampling_cost = self._plan_stats.get_total_cost_so_far()
+            if self._compute_termination_condition(self._samples_drawn + self._inflight_llm, sampling_cost):
+                return
+            if not self._launch_round():
+                return
+
+    def _launch_round(self) -> bool:
+        source_indices_to_sample = set()
+        for frontier in self._frontiers.values():
+            source_indices_to_sample.update(frontier.get_source_indices_for_next_iteration())
+
+        r = self._next_round
+        rs = _RoundState(r=r, source_indices=source_indices_to_sample)
+        for topo_idx, lop in enumerate(self._lops):
+            frontier = self._frontiers[lop]
+            max_quality_op = self._get_max_quality_op(lop, self._frontiers, self._plan_stats)
+            pairs = frontier.get_round_op_source_indices_pairs(source_indices_to_sample, max_quality_op)
+            by_source = defaultdict(list)
+            for op, source_indices in pairs:
+                if source_indices is None:
+                    continue
+                if op not in by_source[source_indices]:
+                    by_source[source_indices].append(op)
+                    frontier.reserve(op, source_indices)
+            rs.pairs.append(dict(by_source))
+            rs.max_quality_op.append(max_quality_op)
+            rs.gen.append(defaultdict(int))
+            rs.outstanding.append(defaultdict(int))
+            rs.results.append(defaultdict(list))
+            rs.forwarded.append({})
+            rs.resolved.append(set())
+            rs.processed_pending.append(defaultdict(set))
+            rs.executed_any.append(False)
+            rs.lop_done.append(False)
+
+        if all(len(p) == 0 for p in rs.pairs):
+            return False  # nothing left to sample
+
+        self._rounds[r] = rs
+        self._next_round += 1
+        self._tracer.emit("mark", name="round_start", round=r, t=self._tracer.now(), samples_drawn=self._samples_drawn,
+                          n_sources=len(source_indices_to_sample))
+
+        # dispatch every (topo_idx, source) whose input does not come from an upstream operator in this round
+        for topo_idx in range(len(self._lops)):
+            for source_indices in list(rs.pairs[topo_idx]):
+                if topo_idx == 0 or source_indices not in rs.pairs[topo_idx - 1]:
+                    self._dispatch(rs, topo_idx, source_indices)
+        for topo_idx in range(len(self._lops)):
+            self._check_lop_done(rs, topo_idx)
+        return True
+
+    # ------------------------------------------------------------------ calls
+    def _dispatch(self, rs: _RoundState, topo_idx: int, source_indices) -> None:
+        if source_indices not in rs.pairs[topo_idx]:
+            return
+        lop = self._lops[topo_idx]
+        frontier = self._frontiers[lop]
+        source_key = list(frontier.source_indices_to_inputs)[0]
+        inputs = [x for x in frontier.source_indices_to_inputs[source_key].get(source_indices, []) if x is not None]
+        ops = rs.pairs[topo_idx][source_indices]
+        gen = rs.gen[topo_idx][source_indices]
+        rs.outstanding[topo_idx][source_indices] = 0
+        if not inputs:
+            # upstream filtered the record out (or produced nothing): release the reservation, resolve as empty
+            for op in ops:
+                frontier.unreserve(op, source_indices)
+            self._resolve(rs, topo_idx, source_indices)
+            return
+
+        for op in ops:
+            for input in inputs:
+                rs.outstanding[topo_idx][source_indices] += 1
+                key = self._cache_key(op, input)
+                if key in self.cache:
+                    record_set, _ = self.cache[key]
+                    self._ready.append((rs.r, topo_idx, source_indices, op, input, record_set, None, gen, False))
+                    continue
+                if self._is_llm_op(op):
+                    self._inflight_llm += 1
+                t_submit = self._tracer.now()
+                self._futures.add(self._pool.submit(self._run_call, rs.r, topo_idx, source_indices, op, input, gen, t_submit))
+
+    @staticmethod
+    def _cache_key(op: PhysicalOperator, input) -> int:
+        if isinstance(input, list):
+            input = tuple(input)
+        return hash(f"{op.get_full_op_id()}{hash(input)}")
+
+    def _run_call(self, r, topo_idx, source_indices, op, input, gen, t_submit):
+        """Runs in a worker thread: execute the operator on one input and score the output."""
+        tracer = self._tracer
+        t_start = tracer.now()
+        record_set = op(input)
+        t_end = tracer.now()
+        record_set.input = input
+        _, val_gen_stats = self._score_quality(self._validator, {source_indices: [(record_set, op)]})
+        if tracer.enabled:
+            tracer.call(t_submit=t_submit, t_start=t_start, t_end=t_end, record_set=record_set,
+                        lop=self._lops[topo_idx], op=op.get_full_op_id(), op_name=op.op_name(), src=str(source_indices),
+                        round=r, gen=gen, is_llm=self._is_llm_op(op), t_scored=tracer.now())
+        return r, topo_idx, source_indices, op, input, record_set, val_gen_stats, gen, True
+
+    def _on_call_done(self, r, topo_idx, source_indices, op, input, record_set: DataRecordSet, val_gen_stats, gen, is_new):
+        rs = self._rounds[r]
+        lop = self._lops[topo_idx]
+        is_llm = self._is_llm_op(op)
+
+        if is_new:
+            if is_llm:
+                self._inflight_llm -= 1
+                self._samples_drawn += 1
+                self.progress_manager.incr(lop, num_samples=1, total_cost=record_set.get_total_cost())
+            self.cache[self._cache_key(op, input)] = (record_set, op)
+            self._plan_stats.add_record_op_stats(lop, record_set.record_op_stats)
+            if val_gen_stats is not None:
+                self._plan_stats.add_validation_gen_stats(lop, val_gen_stats)
+                self.progress_manager.incr_overall_progress_cost(val_gen_stats.cost_per_record)
+
+        # every execution counts as a processed sample for the bandit, even if superseded
+        rs.processed_pending[topo_idx][op.get_full_op_id()].add(source_indices)
+        rs.executed_any[topo_idx] = True
+
+        if gen != rs.gen[topo_idx][source_indices]:
+            return  # superseded by a spec rollback: statistics kept, output not forwarded
+
+        rs.results[topo_idx][source_indices].append((record_set, op))
+        rs.outstanding[topo_idx][source_indices] -= 1
+
+        if self.pipeline_mode in ("stream", "spec") and source_indices not in rs.forwarded[topo_idx]:
+            champion = rs.max_quality_op[topo_idx]
+            ops = rs.pairs[topo_idx][source_indices]
+            single_input = len(rs.results[topo_idx][source_indices]) + rs.outstanding[topo_idx][source_indices] == len(ops)
+            champion_ran = champion is not None and any(o.get_full_op_id() == champion.get_full_op_id() for o in ops)
+            is_champion = champion is not None and op.get_full_op_id() == champion.get_full_op_id()
+            if single_input and (is_champion or not champion_ran) and rs.outstanding[topo_idx][source_indices] > 0:
+                self._forward(rs, topo_idx, source_indices, [record_set], provisional=True)
+
+        if rs.outstanding[topo_idx][source_indices] == 0:
+            self._resolve(rs, topo_idx, source_indices)
+
+    # ------------------------------------------------------------------ forwarding
+    def _forward(self, rs: _RoundState, topo_idx: int, source_indices, record_sets: list[DataRecordSet], provisional: bool) -> None:
+        rs.forwarded[topo_idx][source_indices] = record_sets[0] if len(record_sets) == 1 else None
+        nxt = topo_idx + 1
+        if nxt >= len(self._lops):
+            return
+        if record_sets:
+            self._frontiers[self._lops[nxt]].update_inputs(self._lops[topo_idx], {source_indices: record_sets})
+        self._tracer.emit("mark", name="forward", t=self._tracer.now(), round=rs.r, lop=self._lops[topo_idx],
+                          src=str(source_indices), provisional=provisional)
+        self._dispatch(rs, nxt, source_indices)
+
+    def _resolve(self, rs: _RoundState, topo_idx: int, source_indices) -> None:
+        """All calls of topo_idx on source_indices (current generation) are done."""
+        record_sets = [record_set for record_set, _ in rs.results[topo_idx][source_indices]]
+        nxt = topo_idx + 1
+        already = source_indices in rs.forwarded[topo_idx]
+        if not already:
+            self._forward(rs, topo_idx, source_indices, record_sets, provisional=False)
+        elif nxt < len(self._lops) and record_sets:
+            best = self._frontiers[self._lops[topo_idx]].pick_highest_quality_output(record_sets)
+            forwarded = rs.forwarded[topo_idx][source_indices]
+            # keep the downstream input state consistent with the sequential version (best output) for later rounds
+            self._frontiers[self._lops[nxt]].update_inputs(self._lops[topo_idx], {source_indices: record_sets})
+            if self.pipeline_mode == "spec" and not self._same_output(best, forwarded):
+                self._rollback(rs, nxt, source_indices)
+                self._dispatch(rs, nxt, source_indices)
+        rs.resolved[topo_idx].add(source_indices)
+        self._check_lop_done(rs, topo_idx)
+
+    @staticmethod
+    def _same_output(a: DataRecordSet | None, b: DataRecordSet | None) -> bool:
+        if a is None or b is None:
+            return a is b
+        if len(a) != len(b):
+            return False
+        for ra, rb in zip(a, b):
+            if ra._passed_operator != rb._passed_operator:
+                return False
+            if ra.to_json_str(bytes_to_str=True, sorted=True) != rb.to_json_str(bytes_to_str=True, sorted=True):
+                return False
+        return True
+
+    def _rollback(self, rs: _RoundState, topo_idx: int, source_indices) -> None:
+        """Invalidate the work on source_indices at topo_idx and every downstream operator (spec mode)."""
+        self.num_rollbacks += 1
+        self._tracer.emit("mark", name="rollback", t=self._tracer.now(), round=rs.r, lop=self._lops[topo_idx], src=str(source_indices))
+        for k in range(topo_idx, len(self._lops)):
+            if source_indices not in rs.pairs[k]:
+                break
+            rs.gen[k][source_indices] += 1
+            rs.results[k][source_indices] = []
+            rs.outstanding[k][source_indices] = 0
+            rs.forwarded[k].pop(source_indices, None)
+            rs.resolved[k].discard(source_indices)
+            if rs.lop_done[k]:
+                rs.lop_done[k] = False  # the operator gets another frontier update once the re-execution is done
+        rs.done = False
+
+    # ------------------------------------------------------------------ frontier updates
+    def _check_lop_done(self, rs: _RoundState, topo_idx: int) -> None:
+        if rs.lop_done[topo_idx] or not set(rs.pairs[topo_idx]).issubset(rs.resolved[topo_idx]):
+            return
+        rs.lop_done[topo_idx] = True
+        lop = self._lops[topo_idx]
+        if rs.executed_any[topo_idx]:
+            processed = {op_id: set(srcs) for op_id, srcs in rs.processed_pending[topo_idx].items()}
+            rs.processed_pending[topo_idx] = defaultdict(set)
+            with self._tracer.phase("update_frontier", lop=lop, round=rs.r):
+                self._frontiers[lop].update_frontier(lop, self._plan_stats, processed)
+            self._tracer.emit("mark", name="frontier", lop=lop, round=rs.r, t=self._tracer.now(),
+                              frontier=[op.get_full_op_id() for op in self._frontiers[lop].get_frontier_ops()])
+            if isinstance(self._op_sets[topo_idx][0], NonLLMFilter) and topo_idx + 1 < len(self._lops):
+                source_indices_to_record_sets = {
+                    s: [rset for rset, _ in tuples] for s, tuples in rs.results[topo_idx].items() if tuples
+                }
+                self._remove_filtered_records_from_downstream_ops(topo_idx, self._plan, self._frontiers, source_indices_to_record_sets)
+        if all(rs.lop_done):
+            rs.done = True
+            self._tracer.emit("mark", name="round_done", round=rs.r, t=self._tracer.now(), samples_drawn=self._samples_drawn)

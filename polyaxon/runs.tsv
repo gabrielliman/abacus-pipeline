@@ -1,0 +1,2 @@
+suffix	uuid	submitted_utc	git	command
+smoke1	0199a86a5bf84f09b9240e7b2801034f	2026-11-29T15:20:30Z	f887416	ABACUS_JOB_SUFFIX=smoke1 ABACUS_JOB_ENV="ABACUS_STEPS=synthetic,sat,cuad ABACUS_SUITE=polyaxon/suites/smoke.tsv ABACUS_SAT_LEVELS=1,4,16,64 ABACUS_SAT_DURATION=20 ABACUS_TIMEOUT=5400" polyaxon/submit.sh

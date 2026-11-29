@@ -287,24 +287,13 @@ class OpFrontier:
         op_source_indices_pairs = self._get_op_source_indices_pairs()
         return set([source_indices for _, source_indices in op_source_indices_pairs if source_indices is not None])
 
-    def get_frontier_op_inputs(self, source_indices_to_sample: set[tuple[str]], max_quality_op: PhysicalOperator) -> list[tuple[PhysicalOperator, tuple[str], list[DataRecord] | list[int] | None]]:
+    def get_round_op_source_indices_pairs(self, source_indices_to_sample: set[tuple[str]], max_quality_op: PhysicalOperator) -> list[tuple[PhysicalOperator, tuple[str] | str]]:
         """
-        Returns the list of frontier operators and their next input to process. If there are
-        any indices in `source_indices_to_sample` which this operator does not sample on its own, then
-        we also have this frontier process those source indices' input with its max quality operator.
+        Returns the (operator, source_indices) pairs this frontier executes in the current round: its own sampled
+        pairs plus, for every index in `source_indices_to_sample` which it does not sample on its own, the max
+        quality operator (and any frontier operator without samples yet). Does not depend on upstream outputs,
+        so it can be computed at the start of a round for every operator.
         """
-        # if this is an aggregate, run on every input
-        if self.is_aggregate_op:
-            # NOTE: we don't keep track of source indices for aggregate (would require computing powerset of all source records);
-            #       thus, we cannot currently support optimizing plans w/LLM operators after aggregations
-            op = self.frontier_ops[0]
-            all_inputs = []
-            for _, source_indices_to_inputs in self.source_indices_to_inputs.items():
-                for _, inputs in source_indices_to_inputs.items():
-                    all_inputs.extend(inputs)
-            return [(op, tuple(), all_inputs)]
-
-        ### for optimized operators
         # get the list of (op, source_indices) pairs which this operator needs to execute
         op_source_indices_pairs = self._get_op_source_indices_pairs()
 
@@ -339,6 +328,28 @@ class OpFrontier:
             for op in self.frontier_ops:
                 if self.full_op_id_to_sources_processed[op.get_full_op_id()] == set() and op.get_full_op_id() != max_quality_op.get_full_op_id():
                     op_source_indices_pairs.append((op, source_indices))
+
+        return op_source_indices_pairs
+
+    def get_frontier_op_inputs(self, source_indices_to_sample: set[tuple[str]], max_quality_op: PhysicalOperator) -> list[tuple[PhysicalOperator, tuple[str], list[DataRecord] | list[int] | None]]:
+        """
+        Returns the list of frontier operators and their next input to process. If there are
+        any indices in `source_indices_to_sample` which this operator does not sample on its own, then
+        we also have this frontier process those source indices' input with its max quality operator.
+        """
+        # if this is an aggregate, run on every input
+        if self.is_aggregate_op:
+            # NOTE: we don't keep track of source indices for aggregate (would require computing powerset of all source records);
+            #       thus, we cannot currently support optimizing plans w/LLM operators after aggregations
+            op = self.frontier_ops[0]
+            all_inputs = []
+            for _, source_indices_to_inputs in self.source_indices_to_inputs.items():
+                for _, inputs in source_indices_to_inputs.items():
+                    all_inputs.extend(inputs)
+            return [(op, tuple(), all_inputs)]
+
+        ### for optimized operators
+        op_source_indices_pairs = self.get_round_op_source_indices_pairs(source_indices_to_sample, max_quality_op)
 
         # construct the op inputs
         op_inputs = []
@@ -630,6 +641,9 @@ class OpFrontier:
             self.source_indices_to_inputs[source_unique_logical_op_id][source_indices] = input
 
 class MABExecutionStrategy(SentinelExecutionStrategy):
+    # class used to build the per-logical-operator frontiers (overridden by the pipelined strategy)
+    op_frontier_cls = OpFrontier
+
     """
     This class implements the Multi-Armed Bandit (MAB) execution strategy for SentinelQueryProcessors.
 
@@ -826,7 +840,7 @@ class MABExecutionStrategy(SentinelExecutionStrategy):
                 assert len(root_dataset_ids) == 1, f"Scan for {sample_op} has {len(root_dataset_ids)} > 1 root dataset ids"
                 root_dataset_id = root_dataset_ids[0]
                 source_indices = dataset_id_to_shuffled_source_indices[root_dataset_id]
-                op_frontiers[unique_logical_op_id] = OpFrontier(op_set, source_unique_logical_op_ids, root_dataset_ids, source_indices, self.k, self.j, self.seed, self.policy, self.priors, self.dont_use_priors)
+                op_frontiers[unique_logical_op_id] = self.op_frontier_cls(op_set, source_unique_logical_op_ids, root_dataset_ids, source_indices, self.k, self.j, self.seed, self.policy, self.priors, self.dont_use_priors)
             elif isinstance(sample_op, JoinOp):
                 assert len(source_unique_logical_op_ids) == 2, f"Join for {sample_op} has {len(source_unique_logical_op_ids)} != 2 source logical operators"
                 left_source_indices = op_frontiers[source_unique_logical_op_ids[0]].source_indices
@@ -835,10 +849,10 @@ class MABExecutionStrategy(SentinelExecutionStrategy):
                 for left_source_idx in left_source_indices:
                     for right_source_idx in right_source_indices:
                         source_indices.append((left_source_idx, right_source_idx))
-                op_frontiers[unique_logical_op_id] = OpFrontier(op_set, source_unique_logical_op_ids, root_dataset_ids, source_indices, self.k, self.j, self.seed, self.policy, self.priors, self.dont_use_priors)
+                op_frontiers[unique_logical_op_id] = self.op_frontier_cls(op_set, source_unique_logical_op_ids, root_dataset_ids, source_indices, self.k, self.j, self.seed, self.policy, self.priors, self.dont_use_priors)
             else:
                 source_indices = op_frontiers[source_unique_logical_op_ids[0]].source_indices
-                op_frontiers[unique_logical_op_id] = OpFrontier(op_set, source_unique_logical_op_ids, root_dataset_ids, source_indices, self.k, self.j, self.seed, self.policy, self.priors, self.dont_use_priors)
+                op_frontiers[unique_logical_op_id] = self.op_frontier_cls(op_set, source_unique_logical_op_ids, root_dataset_ids, source_indices, self.k, self.j, self.seed, self.policy, self.priors, self.dont_use_priors)
 
         # initialize and start the progress manager
         self.progress_manager = create_progress_manager(plan, sample_budget=self.sample_budget, sample_cost_budget=self.sample_cost_budget, progress=self.progress)

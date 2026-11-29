@@ -190,6 +190,8 @@ def run(args) -> dict:
         sample_budget=args.budget,
         seed=args.seed,
     )
+    if args.pipeline_mode is not None:
+        config_kwargs.update(pipeline_mode=args.pipeline_mode, ssp_staleness=args.ssp_staleness)
     config_kwargs.update(getattr(args, "extra_config", {}) or {})
     config = pz.QueryProcessorConfig(**config_kwargs)
     with patched_llm(llm):
@@ -210,6 +212,8 @@ def run(args) -> dict:
     final_plan_id = list(stats.plan_stats.keys())[0]
     return {
         "sentinel_strategy": args.sentinel_strategy,
+        "pipeline_mode": args.pipeline_mode,
+        "ssp_staleness": args.ssp_staleness,
         "seed": args.seed,
         "budget": args.budget,
         "optimization_time": stats.optimization_time,
@@ -235,6 +239,8 @@ def parse_args(argv=None):
     p.add_argument("--latency-scale", type=float, default=1.0)
     p.add_argument("--allow-critic", action="store_true")
     p.add_argument("--allow-mixtures", action="store_true")
+    p.add_argument("--pipeline-mode", default=None, help="rec | stream | spec | ssp (with --sentinel-strategy pipelined)")
+    p.add_argument("--ssp-staleness", type=int, default=0)
     p.add_argument("--out", default=None, help="append the result as a JSON line to this file")
     return p.parse_args(argv)
 

@@ -1,1 +1,3 @@
 smoke-mab	--mode separate-converts --num-categories 3 --val-contracts 10 --test-contracts 10 --sample-budget 30 --k 4 --j 3 --seed 0 --max-workers 64 --vllm-max-tokens 1024 --sentinel-execution-strategy mab
+smoke-rec	--mode separate-converts --num-categories 3 --val-contracts 10 --test-contracts 10 --sample-budget 30 --k 4 --j 3 --seed 0 --max-workers 64 --vllm-max-tokens 1024 --sentinel-execution-strategy pipelined --pipeline-mode rec
+smoke-stream-s2	--mode separate-converts --num-categories 3 --val-contracts 10 --test-contracts 10 --sample-budget 30 --k 4 --j 3 --seed 0 --max-workers 64 --vllm-max-tokens 1024 --sentinel-execution-strategy pipelined --pipeline-mode stream --ssp-staleness 2

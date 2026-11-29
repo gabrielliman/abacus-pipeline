@@ -1,0 +1,85 @@
+"""
+Tests for the pipelined MAB sentinel strategy, using the synthetic map -> filter -> map workload with a patched
+LLM (abacus-research/pipeline_bench/synthetic.py): real optimizer / MAB / validator, simulated LLM calls.
+"""
+import json
+import os
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+BENCH = os.path.join(os.path.dirname(__file__), "..", "..", "abacus-research", "pipeline_bench")
+sys.path.insert(0, os.path.abspath(BENCH))
+import synthetic  # noqa: E402
+
+BUDGET = 40
+
+
+def run(tmp_path, name, strategy="mab", mode=None, staleness=0, seed=0):
+    trace = tmp_path / f"{name}.jsonl"
+    os.environ["PZ_TRACE_PATH"] = str(trace)
+    try:
+        args = synthetic.parse_args([
+            "--sentinel-strategy", strategy, "--budget", str(BUDGET), "--seed", str(seed),
+            "--latency-scale", "0.02", "--val-examples", "12", "--test-examples", "12", "--max-workers", "16",
+        ] + (["--pipeline-mode", mode, "--ssp-staleness", str(staleness)] if mode else []))
+        res = synthetic.run(args)
+    finally:
+        os.environ.pop("PZ_TRACE_PATH", None)
+    events = [json.loads(line) for line in open(trace)]
+    return SimpleNamespace(res=res, events=events)
+
+
+def frontier_updates(events):
+    return [(e["lop"], tuple(e["frontier"])) for e in events if e.get("name") == "frontier"]
+
+
+def sampling_done(events):
+    return [e for e in events if e.get("name") == "sampling_done"][-1]
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_rec_without_staleness_matches_sequential_mab(tmp_path, seed):
+    seq = run(tmp_path, f"seq{seed}", seed=seed)
+    rec = run(tmp_path, f"rec{seed}", strategy="pipelined", mode="rec", seed=seed)
+    # same bandit decisions, same final plan, same number of samples
+    assert frontier_updates(rec.events) == frontier_updates(seq.events)
+    assert rec.res["plan_str"] == seq.res["plan_str"]
+    assert rec.res["test_accuracy"] == seq.res["test_accuracy"]
+    assert sampling_done(rec.events)["samples_drawn"] == sampling_done(seq.events)["samples_drawn"]
+
+
+@pytest.mark.parametrize("mode,staleness", [("rec", 0), ("rec", 2), ("stream", 0), ("stream", 2), ("spec", 0), ("spec", 1)])
+def test_budget_is_respected(tmp_path, mode, staleness):
+    out = run(tmp_path, f"{mode}{staleness}", strategy="pipelined", mode=mode, staleness=staleness)
+    drawn = sampling_done(out.events)["samples_drawn"]
+    # like the sequential MAB (which checks the budget between rounds), a round is only launched while
+    # drawn + planned in-flight calls < budget, so the overshoot is bounded by the LLM calls of the last round
+    last_round = max(e["round"] for e in out.events if e.get("name") == "round_start")
+    last_round_calls = sum(1 for e in out.events if e["ev"] == "call" and e.get("is_llm") and e.get("round") == last_round)
+    assert drawn < BUDGET + last_round_calls
+    assert drawn >= BUDGET  # and it actually used the budget
+
+
+def test_spec_rollbacks_only_reexecute_downstream(tmp_path):
+    out = run(tmp_path, "spec", strategy="pipelined", mode="spec")
+    rollbacks = [e for e in out.events if e.get("name") == "rollback"]
+    lops = [e for e in out.events if e.get("name") == "frontier"]
+    first_lop = lops[0]["lop"] if lops else None
+    # a rollback is triggered by an upstream operator and re-executes the next one: never the scan
+    assert all(e["lop"] != first_lop for e in rollbacks)
+    # superseded calls carry an older generation, and every round finished
+    gens = [e.get("gen", 0) for e in out.events if e["ev"] == "call"]
+    assert max(gens, default=0) >= (1 if rollbacks else 0)
+    starts = {e["round"] for e in out.events if e.get("name") == "round_start"}
+    dones = {e["round"] for e in out.events if e.get("name") == "round_done"}
+    assert starts == dones
+
+
+def test_staleness_overlaps_rounds(tmp_path):
+    out = run(tmp_path, "ssp", strategy="pipelined", mode="rec", staleness=2)
+    t_start = {e["round"]: e["t"] for e in out.events if e.get("name") == "round_start"}
+    t_done = {e["round"]: e["t"] for e in out.events if e.get("name") == "round_done"}
+    overlaps = sum(1 for r in t_start if r - 1 in t_done and t_start[r] < t_done[r - 1])
+    assert overlaps >= 1
