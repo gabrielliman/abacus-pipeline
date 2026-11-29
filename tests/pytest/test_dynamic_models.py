@@ -688,8 +688,24 @@ class TestVLLMModelSupport:
 
     # --- QueryProcessor vLLM Validation ---
 
-    def test_factory_rejects_multiple_vllm_models(self):
-        """Test that QueryProcessorFactory rejects configs with multiple vLLM models."""
+    def test_factory_rejects_vllm_models_sharing_api_base(self):
+        """Test that QueryProcessorFactory rejects two vLLM models served by the same endpoint."""
+        mock_dataset = MagicMock(spec=Dataset)
+        mock_dataset.schema = MagicMock()
+        mock_dataset.get_limit.return_value = None
+
+        model1 = Model("openai/model-a", api_base="http://localhost:8000/v1")
+        model2 = Model("openai/model-b", api_base="http://localhost:8000/v1")
+        config = QueryProcessorConfig(
+            policy=MinCost(),
+            available_models=[model1, model2],
+        )
+
+        with pytest.raises(ValueError, match="share api_base"):
+            QueryProcessorFactory.create_processor(mock_dataset, config=config)
+
+    def test_factory_accepts_multiple_vllm_models_on_distinct_endpoints(self):
+        """Test that the factory's vLLM validation accepts multiple vLLM models on distinct endpoints."""
         mock_dataset = MagicMock(spec=Dataset)
         mock_dataset.schema = MagicMock()
         mock_dataset.get_limit.return_value = None
@@ -701,8 +717,13 @@ class TestVLLMModelSupport:
             available_models=[model1, model2],
         )
 
-        with pytest.raises(ValueError, match="Only one vLLM model"):
+        # validation must pass; downstream construction may still fail on the mocked dataset, which is fine here
+        try:
             QueryProcessorFactory.create_processor(mock_dataset, config=config)
+        except ValueError as e:
+            assert "vLLM" not in str(e) and "api_base" not in str(e), e
+        except Exception:
+            pass
 
     # --- Generator vLLM kwargs ---
 

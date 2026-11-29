@@ -196,7 +196,7 @@ class Model:
     # Registry of known models (maps value string to Model instance)
     _registry: dict[str, Model] = {}
 
-    def __init__(self, model_id: str, api_base: str | None = None, **vllm_kwargs):
+    def __init__(self, model_id: str, api_base: str | None = None, specs_overrides: dict | None = None, **vllm_kwargs):
         self.metrics_manager = ModelMetricsManager()
         self.model_id = model_id
         self.api_base = api_base
@@ -209,6 +209,11 @@ class Model:
             self.model_specs = self.metrics_manager.get_model_metrics(model_id)
             if not self.model_specs:
                 raise ValueError("Palimpzest currently does not contain information about this model.")
+
+        # optional overrides, e.g. a proxy usd_per_input_token / usd_per_output_token for local vLLM models
+        # (whose cost is otherwise 0.0, which makes cost-constrained objectives degenerate)
+        if specs_overrides:
+            self.model_specs = {**self.model_specs, **specs_overrides}
 
         Model._registry[model_id] = self
 

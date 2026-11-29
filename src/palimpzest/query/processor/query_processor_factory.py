@@ -141,9 +141,18 @@ class QueryProcessorFactory:
         gemini_key = os.getenv("GEMINI_API_KEY")
         google_key = os.getenv("GOOGLE_API_KEY")
 
-        vllm_models = [model for model in config.available_models if model.is_vllm_model()]
-        if len(vllm_models) > 1:
-            raise ValueError("Only one vLLM model can be used per run. Multiple vLLM models found in available_models.")
+        # each vLLM model carries its own api_base (passed per-call in the generator), so multiple vLLM models are
+        # supported as long as they are served by different endpoints; a single vLLM server only serves one model
+        api_base_to_model_id = {}
+        for model in config.available_models:
+            if not model.is_vllm_model():
+                continue
+            other_model_id = api_base_to_model_id.setdefault(model.api_base, model.model_id)
+            if other_model_id != model.model_id:
+                raise ValueError(
+                    f"vLLM models {other_model_id} and {model.model_id} share api_base {model.api_base}; "
+                    "each vLLM model must be served by its own endpoint."
+                )
 
         for model in config.available_models:
             if model.is_provider_openai() and not openai_key:
