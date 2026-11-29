@@ -13,6 +13,7 @@ LLM operator, so it is not part of the MAB search space (the maps still are).
 from __future__ import annotations
 
 import os
+import time
 
 import chromadb
 from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
@@ -33,16 +34,26 @@ class QueryOnlyIndex:
 
 def build_or_load(terms_path: str, persist_dir: str, model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
                   batch: int = 4096) -> QueryOnlyIndex:
-    ef = SentenceTransformerEmbeddingFunction(model_name=model_name)
+    # embed on the GPU when there is one (on the job's CPU quota, embedding 24k terms took ~15 min)
+    device = os.environ.get("ABACUS_EMBED_DEVICE")
+    if device is None:
+        try:
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        except ImportError:
+            device = "cpu"
+    ef = SentenceTransformerEmbeddingFunction(model_name=model_name, device=device)
     client = chromadb.PersistentClient(persist_dir)
     collection = client.get_or_create_collection(name=COLLECTION, embedding_function=ef, metadata={"hnsw:space": "cosine"})
     with open(terms_path) as f:
         terms = [line.strip() for line in f if line.strip()]
     if collection.count() < len(terms):
-        print(f"building local index of {len(terms)} reaction terms with {model_name} in {persist_dir}", flush=True)
+        print(f"building local index of {len(terms)} reaction terms with {model_name} on {device} in {persist_dir}", flush=True)
+        t0 = time.time()
         for start in range(collection.count(), len(terms), batch):
             chunk = terms[start:start + batch]
             collection.add(documents=chunk, ids=[f"id{i}" for i in range(start, start + len(chunk))])
+        print(f"index built in {time.time() - t0:.1f}s", flush=True)
     return QueryOnlyIndex(collection)
 
 

@@ -239,7 +239,7 @@ def parse_args(argv=None):
     p.add_argument("--latency-scale", type=float, default=1.0)
     p.add_argument("--allow-critic", action="store_true")
     p.add_argument("--allow-mixtures", action="store_true")
-    p.add_argument("--pipeline-mode", default=None, help="rec | stream | spec | ssp (with --sentinel-strategy pipelined)")
+    p.add_argument("--pipeline-mode", default=None, help="rec | stream | spec | wave | ssp (with --sentinel-strategy pipelined)")
     p.add_argument("--ssp-staleness", type=int, default=0)
     p.add_argument("--out", default=None, help="append the result as a JSON line to this file")
     return p.parse_args(argv)

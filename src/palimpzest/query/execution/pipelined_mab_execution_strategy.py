@@ -24,6 +24,13 @@ This strategy removes those barriers with a single event loop over individual ca
   (stale-synchronous parallel). New rounds are planned from the frontiers as they are at launch time, and
   (operator, record) pairs already planned are reserved so they are not sampled twice.
 * Each operator's frontier is updated when that operator finishes a round, as in the sequential version.
+* "wave" (exact overlapping rounds): forwarding as in "rec", but operator i plans round r+1 as soon as operators
+  0..i have finished round r, instead of waiting for the whole round. Its own (operator, record) samples only depend
+  on its own frontier, which is already final for round r; the records requested by other operators (which the
+  sequential MAB runs through the max-quality operator) are added incrementally as those operators finish round r.
+  Round r+1 is only started early when an upper bound on the samples drawn by the end of round r is below the
+  budget (otherwise it waits for round r to finish and decides exactly), so the bandit makes the same decisions
+  as the sequential MAB while upstream operators run ahead of slow downstream ones (a software pipeline).
 
 Only linear plans of scan / convert / filter / top-k (and other single-input operators) are pipelined; plans with
 joins or aggregates fall back to the sequential MAB.
@@ -48,7 +55,7 @@ from palimpzest.validator.validator import Validator
 
 logger = logging.getLogger(__name__)
 
-PIPELINE_MODES = ("rec", "stream", "spec")
+PIPELINE_MODES = ("rec", "stream", "spec", "wave")
 
 
 class PipelinedOpFrontier(OpFrontier):
@@ -103,6 +110,10 @@ class _RoundState:
     executed_any: list[bool] = field(default_factory=list)
     lop_done: list[bool] = field(default_factory=list)
     done: bool = False
+    # wave mode: per topo idx, whether the operator's pairs for this round have been planned
+    planned: list[bool] = field(default_factory=list)
+    own_sources: list[set] = field(default_factory=list)
+    fully_planned: bool = True
 
 
 class PipelinedMABExecutionStrategy(MABExecutionStrategy):
@@ -151,6 +162,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         self._next_round = 0
         self._ready: deque = deque()
         self._futures: set[Future] = set()
+        self._stop = False
         self._tracer = get_tracer()
         self._tracer.emit("mark", name="pipelined_config", t=self._tracer.now(), mode=self.pipeline_mode, staleness=self.ssp_staleness)
 
@@ -180,6 +192,9 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         return [r for r, rs in self._rounds.items() if not rs.done]
 
     def _maybe_launch_rounds(self) -> None:
+        if self.pipeline_mode == "wave":
+            self._wave_advance()
+            return
         while True:
             active = self._active_rounds()
             if active and self._next_round - min(active) > self.ssp_staleness:
@@ -208,29 +223,14 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
             source_indices_to_sample.update(frontier.get_source_indices_for_next_iteration())
 
         r = self._next_round
-        rs = _RoundState(r=r, source_indices=source_indices_to_sample)
+        rs = self._new_round_state(r, source_indices_to_sample)
         for topo_idx, lop in enumerate(self._lops):
             frontier = self._frontiers[lop]
             max_quality_op = self._get_max_quality_op(lop, self._frontiers, self._plan_stats)
             pairs = frontier.get_round_op_source_indices_pairs(source_indices_to_sample, max_quality_op)
-            by_source = defaultdict(list)
-            for op, source_indices in pairs:
-                if source_indices is None:
-                    continue
-                if op not in by_source[source_indices]:
-                    by_source[source_indices].append(op)
-                    frontier.reserve(op, source_indices)
-            rs.pairs.append(dict(by_source))
-            rs.max_quality_op.append(max_quality_op)
-            rs.gen.append(defaultdict(int))
-            rs.outstanding.append(defaultdict(int))
-            rs.results.append(defaultdict(list))
-            rs.forwarded.append({})
-            rs.resolved.append(set())
-            rs.dispatched.append(set())
-            rs.processed_pending.append(defaultdict(set))
-            rs.executed_any.append(False)
-            rs.lop_done.append(False)
+            self._add_pairs(rs, topo_idx, pairs)
+            rs.max_quality_op[topo_idx] = max_quality_op
+            rs.planned[topo_idx] = True
 
         if all(len(p) == 0 for p in rs.pairs):
             return False  # nothing left to sample
@@ -248,6 +248,124 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         for topo_idx in range(len(self._lops)):
             self._check_lop_done(rs, topo_idx)
         return True
+
+    def _new_round_state(self, r: int, source_indices: set) -> _RoundState:
+        n = len(self._lops)
+        return _RoundState(
+            r=r, source_indices=set(source_indices), pairs=[{} for _ in range(n)], max_quality_op=[None] * n,
+            gen=[defaultdict(int) for _ in range(n)], outstanding=[defaultdict(int) for _ in range(n)],
+            results=[defaultdict(list) for _ in range(n)], forwarded=[{} for _ in range(n)],
+            resolved=[set() for _ in range(n)], dispatched=[set() for _ in range(n)],
+            processed_pending=[defaultdict(set) for _ in range(n)], executed_any=[False] * n,
+            lop_done=[False] * n, planned=[False] * n, own_sources=[set() for _ in range(n)],
+        )
+
+    def _add_pairs(self, rs: _RoundState, topo_idx: int, pairs) -> list:
+        """Adds (op, source_indices) pairs to the round; returns the source indices that got new pairs."""
+        frontier = self._frontiers[self._lops[topo_idx]]
+        added = []
+        for op, source_indices in pairs:
+            if source_indices is None:
+                continue
+            ops = rs.pairs[topo_idx].setdefault(source_indices, [])
+            if op not in ops:
+                ops.append(op)
+                frontier.reserve(op, source_indices)
+                if source_indices not in added:
+                    added.append(source_indices)
+        return added
+
+    # ------------------------------------------------------------------ wave mode (exact overlapping rounds)
+    def _wave_advance(self) -> None:
+        n = len(self._lops)
+        while not self._stop:
+            if not self._rounds:
+                if self._compute_termination_condition(0, 0.0) or not self._launch_round():
+                    self._stop = True
+                continue
+            cur = self._rounds[self._next_round - 1]
+            if cur.fully_planned:
+                if not cur.done and not cur.lop_done[0]:
+                    return
+                if self._plan_has_no_pairs(cur):
+                    self._stop = True
+                    return
+                # does the sequential MAB start round cur.r + 1? Upper bound on the samples drawn at the end of cur
+                sampling_cost = self._plan_stats.get_total_cost_so_far()
+                bound = self._samples_drawn + self._inflight_llm + self._planned_llm_calls()
+                if self.sample_cost_budget is not None or self._compute_termination_condition(bound, sampling_cost):
+                    if not cur.done:
+                        return  # cannot decide yet: wait for the end of the round (as the sequential MAB)
+                    if self._compute_termination_condition(self._samples_drawn, sampling_cost):
+                        self._stop = True
+                        return
+                nxt = self._new_round_state(self._next_round, set())
+                nxt.fully_planned = False
+                self._rounds[nxt.r] = nxt
+                self._next_round += 1
+                self._tracer.emit("mark", name="round_start", round=nxt.r, t=self._tracer.now(),
+                                  samples_drawn=self._samples_drawn, early=not cur.done)
+                continue
+
+            prev = self._rounds[cur.r - 1]
+            progressed = False
+            for topo_idx in range(n):
+                if cur.planned[topo_idx]:
+                    continue
+                if not all(prev.lop_done[: topo_idx + 1]):
+                    break
+                self._wave_plan_op(cur, topo_idx)
+                progressed = True
+            if all(cur.planned):
+                # every operator finished the previous round, so the round's record set is final
+                cur.fully_planned = True
+                for topo_idx in range(n):
+                    self._check_lop_done(cur, topo_idx)
+                continue
+            if not progressed:
+                return
+
+    def _plan_has_no_pairs(self, rs: _RoundState) -> bool:
+        return all(len(p) == 0 for p in rs.pairs)
+
+    def _wave_feeding_pairs(self, rs: _RoundState, topo_idx: int, sources) -> list:
+        """Pairs the sequential MAB adds for records sampled by other operators (cf.
+        OpFrontier.get_round_op_source_indices_pairs): the max quality op plus frontier ops without samples."""
+        frontier = self._frontiers[self._lops[topo_idx]]
+        max_quality_op = rs.max_quality_op[topo_idx]
+        pairs = []
+        for source_indices in sorted(sources, key=str):
+            if source_indices in rs.pairs[topo_idx] and source_indices in rs.own_sources[topo_idx]:
+                continue
+            pairs.append((max_quality_op, source_indices))
+            for op in frontier.frontier_ops:
+                if frontier.full_op_id_to_sources_processed[op.get_full_op_id()] == set() and op.get_full_op_id() != max_quality_op.get_full_op_id():
+                    pairs.append((op, source_indices))
+        return pairs
+
+    def _wave_plan_op(self, rs: _RoundState, topo_idx: int) -> None:
+        lop = self._lops[topo_idx]
+        frontier = self._frontiers[lop]
+        rs.max_quality_op[topo_idx] = self._get_max_quality_op(lop, self._frontiers, self._plan_stats)
+        own = frontier._get_op_source_indices_pairs()
+        own_sources = {s for _, s in own if s is not None}
+        rs.own_sources[topo_idx] = own_sources
+        rs.planned[topo_idx] = True
+        added: dict[int, list] = defaultdict(list)
+        added[topo_idx] += self._add_pairs(rs, topo_idx, own)
+        # records already requested this round by upstream operators
+        added[topo_idx] += self._add_pairs(rs, topo_idx, self._wave_feeding_pairs(rs, topo_idx, rs.source_indices - own_sources))
+        # records newly requested by this operator must be produced by the (already planned) upstream operators
+        new_sources = own_sources - rs.source_indices
+        rs.source_indices |= new_sources
+        for up in range(topo_idx):
+            added[up] += self._add_pairs(rs, up, self._wave_feeding_pairs(rs, up, new_sources - rs.own_sources[up]))
+        # dispatch in topological order: a pair runs once its input is available
+        for k in sorted(added):
+            for source_indices in added[k]:
+                if k == 0 or source_indices not in rs.pairs[k - 1] or source_indices in rs.forwarded[k - 1]:
+                    if source_indices not in rs.dispatched[k]:
+                        self._dispatch(rs, k, source_indices)
 
     # ------------------------------------------------------------------ calls
     def _dispatch(self, rs: _RoundState, topo_idx: int, source_indices) -> None:
@@ -401,7 +519,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
 
     # ------------------------------------------------------------------ frontier updates
     def _check_lop_done(self, rs: _RoundState, topo_idx: int) -> None:
-        if rs.lop_done[topo_idx] or not set(rs.pairs[topo_idx]).issubset(rs.resolved[topo_idx]):
+        if not rs.fully_planned or rs.lop_done[topo_idx] or not set(rs.pairs[topo_idx]).issubset(rs.resolved[topo_idx]):
             return
         rs.lop_done[topo_idx] = True
         lop = self._lops[topo_idx]

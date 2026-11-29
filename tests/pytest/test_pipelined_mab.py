@@ -46,10 +46,11 @@ def sampling_done(events):
     return [e for e in events if e.get("name") == "sampling_done"][-1]
 
 
-@pytest.mark.parametrize("seed", [0, 1])
-def test_rec_without_staleness_matches_sequential_mab(tmp_path, seed):
+@pytest.mark.parametrize("mode", ["rec", "wave"])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_exact_modes_match_sequential_mab(tmp_path, seed, mode):
     seq = run(tmp_path, f"seq{seed}", seed=seed)
-    rec = run(tmp_path, f"rec{seed}", strategy="pipelined", mode="rec", seed=seed)
+    rec = run(tmp_path, f"{mode}{seed}", strategy="pipelined", mode=mode, seed=seed)
     # same bandit decisions, same final plan, same number of samples
     assert frontier_updates(rec.events) == frontier_updates(seq.events)
     assert rec.res["plan_str"] == seq.res["plan_str"]
@@ -57,7 +58,7 @@ def test_rec_without_staleness_matches_sequential_mab(tmp_path, seed):
     assert sampling_done(rec.events)["samples_drawn"] == sampling_done(seq.events)["samples_drawn"]
 
 
-@pytest.mark.parametrize("mode,staleness", [("rec", 0), ("rec", 2), ("stream", 0), ("stream", 2), ("spec", 0), ("spec", 1)])
+@pytest.mark.parametrize("mode,staleness", [("rec", 0), ("rec", 2), ("wave", 0), ("stream", 0), ("stream", 2), ("spec", 0), ("spec", 1)])
 def test_budget_is_respected(tmp_path, mode, staleness):
     out = run(tmp_path, f"{mode}{staleness}", strategy="pipelined", mode=mode, staleness=staleness)
     drawn = sampling_done(out.events)["samples_drawn"]
@@ -90,3 +91,9 @@ def test_staleness_overlaps_rounds(tmp_path):
     t_done = {e["round"]: e["t"] for e in out.events if e.get("name") == "round_done"}
     overlaps = sum(1 for r in t_start if r - 1 in t_done and t_start[r] < t_done[r - 1])
     assert overlaps >= 1
+
+
+def test_wave_overlaps_rounds(tmp_path):
+    out = run(tmp_path, "wave", strategy="pipelined", mode="wave")
+    early = [e for e in out.events if e.get("name") == "round_start" and e.get("early")]
+    assert len(early) >= 1
