@@ -5,7 +5,12 @@ import string
 
 import numpy as np
 import pandas as pd
+import sys
+
 from cuad_data_loader import load_cuad_data
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline_bench"))
+from local_models import add_local_model_args, parse_vllm_models  # noqa: E402
 
 import palimpzest as pz
 from palimpzest.constants import Model
@@ -263,6 +268,14 @@ NUM_FIELDS_TO_EXTRACT_PER_CONTRACT = 41
 
 # 0.15 is used in the Doc-ETL paper. It should be 0.5 for the actual benchmark.
 IOU_THRESH = 0.15
+
+# categories actually extracted by the query (all by default; --num-categories selects the first N)
+ACTIVE_CATEGORIES = None
+
+
+def active_categories():
+    return CUAD_CATEGORIES if ACTIVE_CATEGORIES is None else ACTIVE_CATEGORIES
+
 
 def get_label_df(num_contracts: int = 1, seed: int=42) -> pd.DataFrame:
     dataset = load_cuad_data(split="test")
@@ -556,11 +569,11 @@ def compute_precision_recall(label_df, preds_df):
     label_df = label_df.sort_values("contract_id").reset_index(drop=True)
     preds_df = preds_df.sort_values("contract_id").reset_index(drop=True)
 
-    assert label_df.shape == preds_df.shape, (
-        f"Label and prediction dataframes have different shapes, label shape: {label_df.shape} vs preds shape {preds_df.shape}"
+    assert len(label_df) == len(preds_df), (
+        f"Label and prediction dataframes have different numbers of rows: {len(label_df)} vs {len(preds_df)}"
     )
 
-    categories = [category["Category"] for category in CUAD_CATEGORIES]
+    categories = [category["Category"] for category in active_categories()]
 
     for label_row, pred_row in zip(label_df.iterrows(), preds_df.iterrows()):
         assert label_row[1]["contract_id"] == pred_row[1]["contract_id"], (
@@ -659,6 +672,11 @@ def parse_arguments():
         type=str,
         help="One of 'mincost', 'mintime', 'maxquality'",
     )
+    parser.add_argument("--num-categories", default=None, type=int,
+                        help="only extract the first N CUAD categories (controls pipeline depth in separate-converts mode)")
+    parser.add_argument("--val-contracts", default=25, type=int)
+    parser.add_argument("--test-contracts", default=100, type=int)
+    add_local_model_args(parser)
     return parser.parse_args()
 
 
@@ -667,7 +685,7 @@ def build_cuad_query(dataset, mode):
 
     if mode == "one-convert":
         cols = []
-        for category in CUAD_CATEGORIES:
+        for category in active_categories():
             desc = (
                 f"Extract the text spans (if they exist) from the contract corresponding to: {category['Description']}. If no spans exist, return an empty list. Quote text spans verbatim (do not summarize or paraphrase)."
             )
@@ -676,7 +694,7 @@ def build_cuad_query(dataset, mode):
         desc = "Extract the text spans (if they exist) from the contract."
         dataset = dataset.sem_map(cols, depends_on=["contract"])
     elif mode == "separate-converts":
-        for category in CUAD_CATEGORIES:
+        for category in active_categories():
             desc = (
                 f"Extract the text spans (if they exist) from the contract corresponding to: {category['Description']}. If no spans exist, return an empty list. Quote text spans verbatim (do not summarize or paraphrase)."
             )
@@ -698,11 +716,14 @@ def main():
     os.makedirs("opt-profiling-data", exist_ok=True)
 
     # create validator for CUAD
-    validator = CUADValidator(num_contracts=25, seed=args.seed)
+    global ACTIVE_CATEGORIES
+    if args.num_categories is not None:
+        ACTIVE_CATEGORIES = CUAD_CATEGORIES[: args.num_categories]
+    validator = CUADValidator(num_contracts=args.val_contracts, seed=args.seed)
 
     # create datasets for CUAD
-    dataset = CUADDataset(split="test", num_contracts=100, seed=args.seed)
-    train_dataset = CUADDataset(split="train", num_contracts=25, seed=args.seed)
+    dataset = CUADDataset(split="test", num_contracts=args.test_contracts, seed=args.seed)
+    train_dataset = CUADDataset(split="train", num_contracts=args.val_contracts, seed=args.seed)
     train_dataset = {train_dataset.id: train_dataset}
     print("Created datasets")
 
@@ -723,7 +744,7 @@ def main():
     print(f"USING POLICY: {policy}")
 
     # set models
-    models = [Model.GPT_4o_MINI] if args.gpt4_mini_only else [
+    models = parse_vllm_models(args.vllm_models, args.vllm_max_tokens) if args.vllm_models else [Model.GPT_4o_MINI] if args.gpt4_mini_only else [
         Model.GPT_4o,
         Model.GPT_4o_MINI,
         Model.LLAMA3_1_8B,
@@ -755,7 +776,7 @@ def main():
         optimizer_strategy=optimizer_strategy,
         sentinel_execution_strategy=sentinel_strategy,
         execution_strategy=execution_strategy,
-        max_workers=64,
+        max_workers=args.max_workers,
         available_models=models,
         allow_bonded_query=True,
         allow_critic=True,
@@ -769,6 +790,7 @@ def main():
         exp_name=exp_name,
         priors=priors,
         dont_use_priors=(priors is None),
+        **({"pipeline_mode": args.pipeline_mode, "ssp_staleness": args.ssp_staleness} if args.pipeline_mode else {}),
     )
 
     print(f"EXPERIMENT NAME: {exp_name}")
@@ -781,7 +803,7 @@ def main():
         json.dump(execution_stats_dict, f)
 
     pred_df = data_record_collection.to_df()
-    label_df = get_label_df(num_contracts=100, seed=seed)
+    label_df = get_label_df(num_contracts=args.test_contracts, seed=seed)
     # pred_df.to_csv(f"{exp_name}-pred.csv", index=False)
     # label_df.to_csv(f"{exp_name}-label.csv", index=False)
     final_plan_id = list(data_record_collection.execution_stats.plan_stats.keys())[0]

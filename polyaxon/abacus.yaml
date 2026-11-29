@@ -1,0 +1,25 @@
+# Pipelined-MAB (Abacus) experiments: vLLM servers + optimizer in the same job (see run_job.sh).
+# Submit with polyaxon/submit.sh; placeholders are filled there.
+version: 1.1
+kind: operation
+tags: [abacus-pipe]
+queue: axia/default
+name: abacus-pipe-__SUFFIX__
+# The cluster kills the pod after this, even if processes hang (run time + slack + up to 12 h of GPU queue).
+termination:
+  timeout: __PLX_TIMEOUT__
+component:
+  kind: component
+  run:
+    kind: job
+    connections: [local-scratch, axia-artifacts]
+    container:
+      image: __IMAGE__
+      imagePullPolicy: Always
+      workingDir: "{{ globals.artifacts_path }}/{{ globals.uuid }}/uploads"
+      command: ["bash", "-c", "export __ENV__; export ABACUS_RUN_UUID='{{ globals.uuid }}'; export ABACUS_RESULTS='{{ globals.run_outputs_path }}'; timeout -k 120 ${ABACUS_TIMEOUT:-5400} bash polyaxon/run_job.sh"]
+      resources:
+        requests:
+          nvidia.com/gpu: __GPUS__
+        limits:
+          nvidia.com/gpu: __GPUS__
