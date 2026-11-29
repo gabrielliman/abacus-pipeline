@@ -181,7 +181,14 @@ class ConvertOp(PhysicalOperator, ABC):
         field_answers = {field: [] if answers is None else answers for field, answers in field_answers.items()}
 
         # transform the mapping from fields to answers into a (list of) DataRecord(s)
-        drs, successful_convert = self._create_data_records_from_field_answers(field_answers, candidate)
+        try:
+            drs, successful_convert = self._create_data_records_from_field_answers(field_answers, candidate)
+        except Exception as e:
+            raise RuntimeError(
+                f"{self.op_name()} ({self.get_full_op_id()}) failed to build output records: generated_fields="
+                f"{self.generated_fields}, fields_to_generate={fields_to_generate}, answer_keys={list(field_answers)}, "
+                f"candidate_fields={candidate.get_field_names()}, output_schema={list(self.output_schema.model_fields)}"
+            ) from e
 
         # construct and return DataRecordSet
         record_set = self._create_record_set(

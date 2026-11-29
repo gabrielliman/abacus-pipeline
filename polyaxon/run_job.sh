@@ -145,7 +145,7 @@ for step in ${STEPS//,/ }; do
         out="$RESULTS/cuad/$name"; mkdir -p "$out"; ln -sfn "$WORK/cuad-data" "$out/cuad-data"
         echo "---- cuad run $name: $args ($(date -u +%T))"
         t0=$(date +%s)
-        ( cd "$out" && eval "PZ_TRACE_PATH='$out/trace.jsonl' python '$ROOT/abacus-research/cuad-demo.py' \
+        ( cd "$out" && eval "PZ_PRINT_FINAL_PLAN=1 PZ_TRACE_PATH='$out/trace.jsonl' python '$ROOT/abacus-research/cuad-demo.py' \
             --vllm-models '$VLLM_MODELS_ARG' --exp-name '$name' $args" ) > "$out/stdout.log" 2>&1 < /dev/null
         rc=$?
         rm -f "$out/cuad-data"

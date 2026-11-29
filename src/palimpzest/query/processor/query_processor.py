@@ -1,3 +1,4 @@
+import os
 import logging
 
 from palimpzest.constants import Model
@@ -101,6 +102,8 @@ class QueryProcessor:
         # get the optimal plan according to the optimizer
         plans = optimizer.optimize(dataset)
         final_plan = plans[0]
+        if os.environ.get("PZ_PRINT_FINAL_PLAN"):
+            print(f"FINAL PLAN:\n{final_plan}", flush=True)
 
         # execute the plan
         records, plan_stats = self.execution_strategy.execute_plan(plan=final_plan)
