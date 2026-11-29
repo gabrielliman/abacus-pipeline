@@ -1,0 +1,8 @@
+mab-s0	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 0 --sentinel-execution-strategy mab --max-workers 64
+mabw256-s0	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 0 --sentinel-execution-strategy mab --max-workers 256
+rec-s0	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 0 --sentinel-execution-strategy pipelined --pipeline-mode rec --max-workers 64
+wave-s0	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 0 --sentinel-execution-strategy pipelined --pipeline-mode wave --max-workers 64
+stream0-s0	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 0 --sentinel-execution-strategy pipelined --pipeline-mode stream --ssp-staleness 0 --max-workers 64
+stream1-s0	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 0 --sentinel-execution-strategy pipelined --pipeline-mode stream --ssp-staleness 1 --max-workers 64
+spec1-s0	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 0 --sentinel-execution-strategy pipelined --pipeline-mode spec --ssp-staleness 1 --max-workers 64
+stream2-s0	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 0 --sentinel-execution-strategy pipelined --pipeline-mode stream --ssp-staleness 2 --max-workers 64
