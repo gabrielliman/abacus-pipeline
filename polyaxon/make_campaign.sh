@@ -5,7 +5,8 @@
 #
 # Usage: polyaxon/make_campaign.sh CAMPAIGN SEEDS ARMS...      e.g. make_campaign.sh camp1 "0 1 2 3 4" mab rec wave stream1
 # Arm names: mab | mabw256 | rec | wave | stream<s> | spec<s> | rec<s>   (<s> = staleness, e.g. stream1)
-# Env: CUAD_ARGS / BIODEX_ARGS override the workload settings; WORKLOADS (default "cuad biodex").
+# Env: CUAD_ARGS / BIODEX_ARGS override the workload settings; WORKLOADS (default "cuad biodex");
+#      EXTRA_ENV (appended to every job's env, e.g. ABACUS_MODELS=...); GPUS (default 1).
 set -euo pipefail
 cd "$(dirname "$0")"
 CAMP=$1; SEEDS=$2; shift 2; ARMS=("$@")
@@ -36,10 +37,10 @@ for seed in $SEEDS; do
     for a in "${order[@]}"; do printf '%s-s%s\t%s --seed %s %s\n' "$a" "$seed" "$args" "$seed" "$(arm_args "$a")" >> "$f"; done
     if [ "$w" = cuad ]; then
       env="ABACUS_STEPS=cuad ABACUS_SUITE=polyaxon/$f ABACUS_TIMEOUT=${CUAD_TIMEOUT:-7200} ABACUS_VLLM_ARGS=$VLLM_ARGS"
-      printf '%s-cuad-s%s\t%s\t1\n' "$CAMP" "$seed" "$env" >> "$Q"
+      printf '%s-cuad-s%s\t%s\t%s\n' "$CAMP" "$seed" "$env${EXTRA_ENV:+ $EXTRA_ENV}" "${GPUS:-1}" >> "$Q"
     else
       env="ABACUS_STEPS=biodex ABACUS_BIODEX_SUITE=polyaxon/$f ABACUS_TIMEOUT=${BIODEX_TIMEOUT:-14400} ABACUS_VLLM_ARGS=$VLLM_ARGS"
-      printf '%s-bx-s%s\t%s\t1\n' "$CAMP" "$seed" "$env" >> "$Q"
+      printf '%s-bx-s%s\t%s\t%s\n' "$CAMP" "$seed" "$env${EXTRA_ENV:+ $EXTRA_ENV}" "${GPUS:-1}" >> "$Q"
     fi
   done
 done
