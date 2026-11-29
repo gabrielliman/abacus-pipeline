@@ -1,0 +1,2 @@
+bx-smoke-mab	--policy maxquality --val-examples 10 --test-examples 20 --k 4 --j 3 --sample-budget 40 --seed 0 --max-workers 64 --vllm-max-tokens 1024 --sentinel-execution-strategy mab
+bx-smoke-stream-s2	--policy maxquality --val-examples 10 --test-examples 20 --k 4 --j 3 --sample-budget 40 --seed 0 --max-workers 64 --vllm-max-tokens 1024 --sentinel-execution-strategy pipelined --pipeline-mode stream --ssp-staleness 2
