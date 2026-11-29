@@ -26,6 +26,11 @@
    rodadas sobrepostas ~1,7-2,2x mas plano igual em só 20-50% dos seeds e queda média de 2-6 pontos de acurácia
    (não inferioridade com delta=0,03 não confirmada). Trade-off central: velocidade vs. decisões do MAB com
    informação defasada.
+1b. Sintético, 10 seeds, com a correção de orçamento planejado, orçamentos 60 / 150 (speedup; delta acurácia; mesmo plano):
+   - rec 1,03x / 1,03x; 0; 100%.  stream 1,06x / 1,09x; ~0 (NI); 90% / 70%.  spec 1,07x / 1,07x.
+   - stream s=1: 1,75x, -0,008 (NI), 80% (orç. 60); 1,74x, -0,030, 60% (orç. 150).
+   - stream s=2: 2,25x / 2,36x; -0,038 / -0,025; 50% / 40%.
+   - Mais orçamento (mais rodadas) NÃO reduziu o dano da defasagem. Ruído grande (teste com 40 registros).
 2. Só remover a barreira entre registros quase não ajuda: após a 1a rodada cada rodada amostra poucos registros,
    e o tempo é dominado pela cadeia por registro (máximo entre os k ops em cada operador).
 3. vLLM em H200 (smoke1, `0199a86a`): cada modelo isolado tem muita folga (c=1 -> 64: latência 1,4-1,6x,
