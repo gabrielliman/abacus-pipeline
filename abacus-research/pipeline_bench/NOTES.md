@@ -55,3 +55,8 @@
 - smoke2 `eca74602`: CUAD falhou no plano final (bug ReorderConverts) no MAB e no pipelined.
 - debug-cuad1 `55b2a86f`: plano final impresso + contexto do erro -> diagnóstico do bug.
 - bx-smoke1 `0f7cd622`: BioDEX falhou no download do dataset (HF offline), corrigido.
+- smoke3 `d2db05dd`: CUAD (3 cat., orç. 30) e BioDEX (orç. 40), 1 seed, todos ok.
+  CUAD tempo de otimização: mab 34,4 s / rec 35,4 s / stream-s2 27,3 s (1,26x); F1 0,819 / 0,842 / 0,837.
+  BioDEX: mab 122 s / stream-s2 59 s (2,06x); rp@5 0,22 / 0,38 (1 seed, plano final diferente: não conclusivo).
+  Trace do MAB sequencial no BioDEX: cauda = 35% da amostragem, 5,8 chamadas em voo em média (pico 12),
+  limite teórico com rodadas sobrepostas = 2,0x. Download perdeu arquivos -> job agora gera bundle.tar.gz.
