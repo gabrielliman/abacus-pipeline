@@ -96,6 +96,8 @@ class _RoundState:
     results: list[dict] = field(default_factory=list)
     forwarded: list[dict] = field(default_factory=list)
     resolved: list[set] = field(default_factory=list)
+    # per topo idx: source_indices whose planned calls have been dispatched (current generation)
+    dispatched: list[set] = field(default_factory=list)
     # per topo idx: full_op_id -> source_indices processed since the last frontier update
     processed_pending: list[dict] = field(default_factory=list)
     executed_any: list[bool] = field(default_factory=list)
@@ -182,12 +184,23 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
             active = self._active_rounds()
             if active and self._next_round - min(active) > self.ssp_staleness:
                 return
-            # account for LLM calls already planned by in-flight rounds so overlapping rounds do not overshoot
+            # account for LLM calls submitted *and* planned-but-not-yet-dispatched by in-flight rounds, so that
+            # overlapping rounds do not overshoot the budget by more than the sequential MAB would
             sampling_cost = self._plan_stats.get_total_cost_so_far()
-            if self._compute_termination_condition(self._samples_drawn + self._inflight_llm, sampling_cost):
+            if self._compute_termination_condition(self._samples_drawn + self._inflight_llm + self._planned_llm_calls(), sampling_cost):
                 return
             if not self._launch_round():
                 return
+
+    def _planned_llm_calls(self) -> int:
+        planned = 0
+        for r in self._active_rounds():
+            rs = self._rounds[r]
+            for topo_idx, by_source in enumerate(rs.pairs):
+                for source_indices, ops in by_source.items():
+                    if source_indices not in rs.dispatched[topo_idx]:
+                        planned += sum(1 for op in ops if self._is_llm_op(op))
+        return planned
 
     def _launch_round(self) -> bool:
         source_indices_to_sample = set()
@@ -214,6 +227,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
             rs.results.append(defaultdict(list))
             rs.forwarded.append({})
             rs.resolved.append(set())
+            rs.dispatched.append(set())
             rs.processed_pending.append(defaultdict(set))
             rs.executed_any.append(False)
             rs.lop_done.append(False)
@@ -246,6 +260,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         ops = rs.pairs[topo_idx][source_indices]
         gen = rs.gen[topo_idx][source_indices]
         rs.outstanding[topo_idx][source_indices] = 0
+        rs.dispatched[topo_idx].add(source_indices)
         if not inputs:
             # upstream filtered the record out (or produced nothing): release the reservation, resolve as empty
             for op in ops:
@@ -379,6 +394,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
             rs.outstanding[k][source_indices] = 0
             rs.forwarded[k].pop(source_indices, None)
             rs.resolved[k].discard(source_indices)
+            rs.dispatched[k].discard(source_indices)
             if rs.lop_done[k]:
                 rs.lop_done[k] = False  # the operator gets another frontier update once the re-execution is done
         rs.done = False

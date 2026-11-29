@@ -155,7 +155,11 @@ for step in ${STEPS//,/ }; do
       ;;
     biodex)
       # datasets go to the shared cache (downloaded once), models stay offline
-      export HF_DATASETS_CACHE="$SHARED_CACHE/datasets" HF_DATASETS_OFFLINE=0
+      export HF_DATASETS_CACHE="$SHARED_CACHE/datasets"
+      # download BioDEX once into the shared datasets cache (online), then run the demo offline
+      HF_HUB_OFFLINE=0 HF_DATASETS_OFFLINE=0 python -c "import datasets; [datasets.load_dataset('BioDEX/BioDEX-Reactions', split=s) for s in ('train', 'test')]" \
+        || { echo "BioDEX download failed"; exit 5; }
+      export HF_DATASETS_OFFLINE=1
       [ -f "$ROOT/data/reaction_terms.txt" ] || { echo "data/reaction_terms.txt missing (submit with ABACUS_DATA_DIR)"; exit 5; }
       SUITE="${ABACUS_BIODEX_SUITE:?ABACUS_BIODEX_SUITE required for the biodex step}"
       while IFS=$'\t' read -r name args; do

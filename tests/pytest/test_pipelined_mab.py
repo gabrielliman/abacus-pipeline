@@ -32,7 +32,14 @@ def run(tmp_path, name, strategy="mab", mode=None, staleness=0, seed=0):
 
 
 def frontier_updates(events):
-    return [(e["lop"], tuple(e["frontier"])) for e in events if e.get("name") == "frontier"]
+    """Per-operator sequence of frontier states. Updates of different operators may interleave differently in the
+    pipelined version (an operator can finish its round before an upstream one), but each operator's own sequence
+    of decisions must match."""
+    per_lop = {}
+    for e in events:
+        if e.get("name") == "frontier":
+            per_lop.setdefault(e["lop"], []).append(tuple(e["frontier"]))
+    return per_lop
 
 
 def sampling_done(events):
