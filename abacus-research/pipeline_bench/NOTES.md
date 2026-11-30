@@ -86,12 +86,25 @@
   BioDEX: mab 122 s / stream-s2 59 s (2,06x); rp@5 0,22 / 0,38 (1 seed, plano final diferente: não conclusivo).
   Trace do MAB sequencial no BioDEX: cauda = 35% da amostragem, 5,8 chamadas em voo em média (pico 12),
   limite teórico com rodadas sobrepostas = 2,0x. Download perdeu arquivos -> job agora gera bundle.tar.gz.
-- camp1 (em andamento; prefix caching off, ordem rotacionada, 1 GPU com 3 modelos):
-  - CUAD orç. 50 (s0, s1): a otimização é uma única rodada (5 maps x k6 x j4 = 120 chamadas > 50), então
-    wave/staleness não têm o que sobrepor. stream 1,14-1,20x; rec/wave 0,89-0,92x (operadores sobrepostos deixam cada
-    chamada mais lenta: GPU no limite de vazão). mabw256 = mab (o sequencial nunca passa de 24 chamadas em voo).
-    Plano diferente do mab em todos os braços, inclusive mabw256: o vLLM não é determinístico.
-  - BioDEX s0 (8-9 rodadas): rec 1,29x, wave 1,10x, stream0 1,34x, spec1 1,32x, stream1 1,24x, stream2 1,49x
-    (rp@5 -0,125). mabw256 difere do mab em -0,036 de rp@5: ruído de um seed. Latência por chamada sobe com a
-    concorrência (mab 25 s, rec 38 s, stream2 50 s).
-  - Seguem: BioDEX s1-s4, CUAD orç. 250 (s0-s4), camp1g3 (1 modelo por GPU, s0-s2).
+- camp1 completo (18 jobs, 205 runs; prefix caching off, ordem rotacionada). Tabelas: results/camp1_summary.txt;
+  dados: results/camp1_runs.jsonl. Speedup do tempo de otimização (média geométrica pareada por seed, IC 95%):
+
+  | grupo | seeds | rec | wave | stream1 | stream2 | mabw256 |
+  |---|---|---|---|---|---|---|
+  | CUAD orç. 50, 1 GPU (1 rodada) | 2 | 0,92x | 0,89x | 1,20x | 1,14x | 1,02x |
+  | CUAD orç. 250, 1 GPU | 5 | 0,99x | 1,19x [1,14-1,23] | 1,06x | 1,25x | - |
+  | BioDEX, 1 GPU | 5 | 1,33x [1,24-1,41] | 1,19x | 1,32x | 1,46x (rp@5 -0,045) | 1,03x |
+  | CUAD orç. 250, 3 GPUs | 3 | 1,21x | 1,50x [1,32-1,65] | 1,43x | - | - |
+  | BioDEX, 3 GPUs | 3 | 1,31x | 1,11x | 1,44x | - | - |
+
+  - Contenção: com 1 GPU para os 3 modelos, o mab sequencial já é 1,7-1,8x mais lento que com 1 modelo por GPU
+    (CUAD 359 s vs 195 s; BioDEX 432 s vs 255 s), e a latência por chamada cresce com a concorrência que o
+    pipelining cria (BioDEX 1 GPU: mab 26 s, rec 35 s, stream1 44 s). Com 1 modelo por GPU no CUAD a latência quase
+    não muda (5,1 s vs 5,4 s no wave) e o wave chega a 1,50x. BioDEX satura mesmo com 3 GPUs (prompts longos com o
+    texto completo; latência 13,7 -> 18 s).
+  - "Sequencial + mais paralelismo" (mabw256) não ajuda (1,02-1,03x): o sequencial nunca enche os 64 workers.
+  - Qualidade: com delta 0,03 quase todos os braços ficam dentro do ruído (o mabw256, que decide igual ao mab,
+    varia -0,013 [-0,039, +0,015]). Exceções: stream2 no BioDEX (-0,045 [-0,087, -0,012]) e wave no BioDEX com 1 GPU
+    (-0,040 [-0,061, -0,025]); com 3 GPUs o wave fica em +0,038. Como o wave decide igual ao mab quando as saídas
+    são as mesmas, a diferença vem da não determinação do vLLM e da execução do plano final: precisa de mais seeds.
+  - Plano final idêntico ao do mab em 0% dos runs (inclusive mabw256): vLLM não determinístico.
