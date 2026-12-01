@@ -1,0 +1,198 @@
+<title>Linha do tempo Abacus</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineer's trace viewer, graphics-desk restraint
+   IDEA a profiler timeline (Perfetto-like) placing the original Abacus run above the variant on one time scale
+   PICTURE two stacked swimlane charts per phase: rows = logical op · physical op · model, lanes = concurrent calls
+   COLOUR white / near-black ground, ink, model hues blue 1.5B, orange 7B, aqua 14B, yellow mix, grey non-LLM
+   TYPE Inter Tight 700 + Inter
+   LAYOUT title and key figures across the top, controls in one row, then Otimização and Execução sections full width */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#141414);--ink:light-dark(#171717,#ececec);--ink2:light-dark(#5c5c5c,#a3a3a3);--rule:light-dark(#e3e3e3,#2e2e2e);--panel:light-dark(#f6f6f6,#1c1c1c);--m1:light-dark(#257de0,#338ced);--m2:light-dark(#f47230,#e76624);--m3:light-dark(#00b894,#00a888);--m4:light-dark(#f2a600,#d28e05);--m0:light-dark(#9a9a9a,#6b6b6b);--mark:light-dark(#171717,#ececec)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;margin:0;overflow-x:clip}
+.band{padding-block:24px;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+h1{font:700 clamp(28px,4vw,40px)/1.08 "Inter Tight",Inter,sans-serif;letter-spacing:-.02em;margin:0 0 6px}
+h2{font:700 22px/1.2 "Inter Tight",Inter,sans-serif;margin:0 0 4px}
+.lede{color:var(--ink2);margin:0;max-width:72ch}
+.top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px;align-items:end}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:12px}
+.fig-n{border-top:2px solid var(--ink);padding-top:6px}
+.fig-n b{display:block;font:700 26px/1.1 "Inter Tight",Inter,sans-serif;white-space:nowrap;font-variant-numeric:tabular-nums}
+.fig-n span{color:var(--ink2);font-size:13px}
+.controls{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;border-block:1px solid var(--rule);padding-block:12px;margin-top:18px}
+.controls label{display:flex;flex-direction:column;font-size:13px;color:var(--ink2);gap:3px}
+select{font:15px Inter,sans-serif;padding:6px 8px;border:1px solid var(--ink2);border-radius:6px;background:var(--bg);color:var(--ink);min-height:36px}
+.key{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;margin-left:auto;align-items:center}
+.key i{display:inline-block;width:14px;height:8px;border-radius:2px;margin-right:5px;vertical-align:middle}
+section{margin-top:10px}
+.sechead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;align-items:baseline;margin-bottom:6px}
+.sechead p{margin:0;color:var(--ink2);font-size:13px}
+.panel{background:var(--panel);border-radius:8px;padding:8px 10px 4px;margin-bottom:10px}
+.ptitle{display:flex;justify-content:space-between;gap:10px;font-size:13px;font-weight:600;margin:0 0 2px;flex-wrap:wrap}
+.ptitle span{font-weight:400;color:var(--ink2);white-space:nowrap}
+.chart{position:relative;width:100%}
+.chart svg{display:block;width:100%}
+svg text{font:12px Inter,sans-serif;fill:var(--ink2)}
+svg .rl{fill:var(--ink)}
+.empty{color:var(--ink2);font-size:14px;padding:18px 4px}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12.5px;line-height:1.4;padding:6px 8px;border-radius:6px;max-width:260px;z-index:5}
+.note{color:var(--ink2);font-size:13px;margin-top:4px}
+@media(max-width:760px){.top{grid-template-columns:minmax(0,1fr)}.key{margin-left:0}}
+</style>
+
+<div class="band">
+  <div class="top">
+    <div>
+      <h1 id="headline">Linha do tempo das chamadas: Abacus original × variante</h1>
+      <p class="lede">Cada linha é um operador lógico, um operador físico e um modelo; cada barra é uma chamada LLM ativa. Barras empilhadas na mesma linha rodaram ao mesmo tempo. O MAB original fica em cima, a variante embaixo, na mesma escala de tempo.</p>
+    </div>
+    <div class="figs" id="figs"></div>
+  </div>
+  <div class="controls">
+    <label for="g">Grupo<select id="g"></select></label>
+    <label for="s">Seed<select id="s"></select></label>
+    <label for="a">Comparar com<select id="a"></select></label>
+    <div class="key" id="key"></div>
+  </div>
+
+  <section>
+    <div class="sechead"><h2>Otimização (amostragem MAB)</h2><p>Linhas verticais: início de cada rodada (R0, R1…). Em modos sobrepostos as rodadas se cruzam.</p></div>
+    <div id="opt"></div>
+  </section>
+  <section>
+    <div class="sechead"><h2>Execução do plano escolhido</h2><p>Faixas no topo: início e fim de cada operador do plano.</p></div>
+    <div id="exec"></div>
+  </section>
+  <p class="note" id="foot"></p>
+</div>
+<div id="tip" hidden></div>
+
+<script>
+{
+const MODELS = [["1.5B","--m1"],["7B","--m2"],["14B","--m3"],["mix","--m4"],["—","--m0"]];
+const MC = Object.fromEntries(MODELS);
+const ARMNAME = {mab:"MAB original (sequencial)",mabw256:"MAB, 256 workers",rec:"rec (por registro, exato)",wave:"wave (rodadas sobrepostas, exato)",stream0:"stream",stream1:"stream, staleness 1",stream2:"stream, staleness 2",spec1:"spec, staleness 1"};
+const esc = v => String(v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $ = id => document.getElementById(id);
+const tip = $("tip");
+let index = [], cur = null;
+const charts = [];
+
+$("key").innerHTML = MODELS.map(([m,v]) => `<span><i style="background:var(${v})"></i>${m === "—" ? "sem LLM" : m === "mix" ? "vários modelos" : "Qwen2.5-" + m}</span>`).join("");
+
+function opts(el, items, val) {
+  el.innerHTML = items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+  if (val != null && items.some(([v]) => String(v) === String(val))) el.value = val;
+}
+function groups() { return [...new Set(index.map(e => e.group))]; }
+function refreshSeeds() {
+  const g = $("g").value, prev = $("s").value;
+  opts($("s"), index.filter(e => e.group === g).map(e => [e.seed, e.seed + (e.has_exec ? " ●" : "")]), prev);
+}
+function entry() { return index.find(e => e.group === $("g").value && String(e.seed) === $("s").value); }
+async function load() {
+  const e = entry(); if (!e) return;
+  const prevArm = $("a").value || "wave";
+  opts($("a"), e.arms.filter(a => a !== "mab").map(a => [a, ARMNAME[a] || a]), prevArm);
+  try { cur = await (await fetch(e.file)).json(); } catch (err) { cur = null; }
+  render();
+}
+function fmt(t) { return t >= 100 ? t.toFixed(0) : t.toFixed(1); }
+
+function figures() {
+  const base = cur.runs.mab, var_ = cur.runs[$("a").value];
+  if (!base || !var_) { $("figs").innerHTML = ""; return; }
+  const sp = base.opt_time / var_.opt_time;
+  const qn = base.quality_name || "qualidade";
+  const dq = (var_.quality ?? 0) - (base.quality ?? 0);
+  $("figs").innerHTML = [
+    [fmt(base.opt_time) + " s", "otimização, MAB original"],
+    [fmt(var_.opt_time) + " s", "otimização, " + ($("a").value)],
+    [sp.toFixed(2) + "×", "speedup da otimização"],
+    [(dq >= 0 ? "+" : "−") + Math.abs(dq).toFixed(3), qn + " da variante vs original"],
+  ].map(([b, s]) => `<div class="fig-n"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
+  $("headline").textContent = sp >= 1.05 ? `${$("a").value} otimiza ${sp.toFixed(2)}× mais rápido neste seed` : sp <= 0.95 ? `${$("a").value} fica ${(1/sp).toFixed(2)}× mais lento neste seed` : `${$("a").value} empata com o original neste seed`;
+}
+
+function panel(host, title, sub, phase, T, kind) {
+  const div = document.createElement("div");
+  div.className = "panel";
+  div.innerHTML = `<p class="ptitle">${esc(title)}<span>${esc(sub)}</span></p><div class="chart"></div>`;
+  host.appendChild(div);
+  const box = div.querySelector(".chart");
+  charts.push({box, phase, T, kind});
+}
+
+function draw(c) {
+  const {box, phase, T, kind} = c;
+  const W = box.clientWidth; if (!W) return;
+  const narrow = W < 560, LW = narrow ? 112 : 190, R = 10, laneH = 4, gap = 3, topBand = kind === "exec" ? (phase.spans.length * 13 + 6) : 16;
+  const rows = phase.rows; let y = topBand;
+  const ys = rows.map(r => { const h = Math.max(12, r.lanes * laneH + 2); const o = {y, h}; y += h + gap; return o; });
+  const H = y + 22;
+  const x = t => LW + (W - LW - R) * t / T;
+  let s = "";
+  let prev = null;
+  rows.forEach((r, i) => {
+    if (r.lop !== prev && i) s += `<line x1="0" x2="${W - R}" y1="${ys[i].y - 2}" y2="${ys[i].y - 2}" stroke="var(--rule)"/>`;
+    const label = narrow ? `${r.lop.split(" ")[0]} ${r.op}·${r.model}` : `${r.lop} · ${r.op} · ${r.model}`;
+    s += `<text class="rl" x="0" y="${ys[i].y + Math.min(ys[i].h, 12) - 2}">${esc(label)}</text>`;
+    prev = r.lop;
+  });
+  const step = [1,2,5,10,20,30,60,120,300,600].find(v => T / v <= (narrow ? 5 : 10)) || 1200;
+  for (let t = 0; t <= T + 1e-9; t += step) s += `<line x1="${x(t)}" x2="${x(t)}" y1="${topBand - 4}" y2="${H - 18}" stroke="var(--rule)"/><text x="${x(t)}" y="${H - 5}" text-anchor="middle">${t}s</text>`;
+  if (kind === "opt") (phase.marks || []).forEach(([t, l]) => { s += `<line x1="${x(t)}" x2="${x(t)}" y1="2" y2="${H - 18}" stroke="var(--mark)" stroke-dasharray="3 3" stroke-width="1"/><text x="${x(t) + 3}" y="11" style="fill:var(--ink)">${esc(l)}</text>`; });
+  if (kind === "exec") phase.spans.forEach(([n, a, b], i) => { const yy = 2 + i * 13; s += `<rect x="${x(a)}" y="${yy}" width="${Math.max(2, x(b) - x(a))}" height="9" rx="2" fill="var(--rule)"/><text x="${x(a) + 4}" y="${yy + 8.5}" style="fill:var(--ink);font-size:11px">${esc(n)} · ${fmt(a)}–${fmt(b)}s</text>`; });
+  phase.bars.forEach(([ri, lane, a, b], k) => {
+    const r = rows[ri], yy = ys[ri].y + lane * laneH;
+    s += `<rect data-k="${k}" x="${x(a)}" y="${yy}" width="${Math.max(1, x(b) - x(a))}" height="${laneH - 1}" rx="1" fill="var(${MC[r.model] || "--m4"})"/>`;
+  });
+  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${s}</svg>`;
+  box.querySelector("svg").addEventListener("pointermove", ev => {
+    const k = ev.target.dataset && ev.target.dataset.k;
+    if (k == null) { tip.hidden = true; return; }
+    const [ri, lane, a, b] = phase.bars[k], r = rows[ri];
+    tip.innerHTML = `<b>${esc(r.lop)} · ${esc(r.op)} · ${esc(r.model)}</b><br>${fmt(a)}s → ${fmt(b)}s (${(b - a).toFixed(1)} s)<br>faixa ${lane + 1} de ${r.lanes}`;
+    tip.hidden = false;
+    tip.style.left = Math.min(ev.clientX + 12, innerWidth - 270) + "px";
+    tip.style.top = (ev.clientY + 14) + "px";
+  });
+  box.querySelector("svg").addEventListener("pointerleave", () => tip.hidden = true);
+}
+
+function render() {
+  charts.length = 0; $("opt").innerHTML = ""; $("exec").innerHTML = "";
+  if (!cur) { $("opt").innerHTML = `<p class="empty">Não foi possível carregar os dados deste seed.</p>`; return; }
+  figures();
+  const arms = ["mab", $("a").value].filter(a => cur.runs[a]);
+  const Topt = Math.max(...arms.map(a => cur.runs[a].opt ? cur.runs[a].opt.T : 0));
+  arms.forEach(a => { const r = cur.runs[a]; if (r.opt) panel($("opt"), ARMNAME[a] || a, `${fmt(r.opt.T)} s de amostragem · ${r.opt.bars.length} chamadas`, r.opt, Topt, "opt"); });
+  const withExec = arms.filter(a => cur.runs[a].exec);
+  if (!withExec.length) $("exec").innerHTML = `<p class="empty">Este seed rodou antes de a execução do plano ser registrada no trace. Os seeds marcados com ● têm a execução.</p>`;
+  const Tex = Math.max(0, ...withExec.map(a => cur.runs[a].exec.T));
+  withExec.forEach(a => { const r = cur.runs[a]; panel($("exec"), (ARMNAME[a] || a) + ": plano escolhido", `${fmt(r.exec.T)} s · ${r.quality_name} ${r.quality != null ? r.quality.toFixed(3) : "—"}`, r.exec, Tex, "exec"); });
+  charts.forEach(draw);
+}
+
+const ro = new ResizeObserver(() => charts.forEach(draw));
+ro.observe(document.body);
+$("g").addEventListener("change", () => { refreshSeeds(); load(); });
+$("s").addEventListener("change", load);
+$("a").addEventListener("change", render);
+
+fetch("data/index.json").then(r => r.json()).then(ix => {
+  index = ix;
+  const gs = groups();
+  opts($("g"), gs.map(g => [g, g]), gs.includes("BioDEX, 3 GPUs") ? "BioDEX, 3 GPUs" : gs[0]);
+  refreshSeeds();
+  const withExec = index.find(e => e.group === $("g").value && e.has_exec);
+  if (withExec) $("s").value = String(withExec.seed);
+  $("foot").textContent = `${index.length} combinações de grupo e seed. Runs de traces antigos mostram a chamada inteira dos operadores compostos (MoA) como "vários modelos"; os novos mostram cada requisição no seu modelo.`;
+  load();
+}).catch(() => { $("opt").innerHTML = `<p class="empty">Não foi possível carregar o índice dos dados.</p>`; });
+}
+</script>
