@@ -1,0 +1,4 @@
+stream1-s7	--mode separate-converts --num-categories 5 --val-contracts 25 --test-contracts 50 --sample-budget 250 --k 6 --j 4 --vllm-max-tokens 1024 --seed 7 --sentinel-execution-strategy pipelined --pipeline-mode stream --ssp-staleness 1 --max-workers 64
+mab-s7	--mode separate-converts --num-categories 5 --val-contracts 25 --test-contracts 50 --sample-budget 250 --k 6 --j 4 --vllm-max-tokens 1024 --seed 7 --sentinel-execution-strategy mab --max-workers 64
+rec-s7	--mode separate-converts --num-categories 5 --val-contracts 25 --test-contracts 50 --sample-budget 250 --k 6 --j 4 --vllm-max-tokens 1024 --seed 7 --sentinel-execution-strategy pipelined --pipeline-mode rec --max-workers 64
+wave-s7	--mode separate-converts --num-categories 5 --val-contracts 25 --test-contracts 50 --sample-budget 250 --k 6 --j 4 --vllm-max-tokens 1024 --seed 7 --sentinel-execution-strategy pipelined --pipeline-mode wave --max-workers 64
