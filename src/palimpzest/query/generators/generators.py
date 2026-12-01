@@ -23,6 +23,7 @@ from palimpzest.core.elements.records import DataRecord
 from palimpzest.core.models import GenerationStats
 from palimpzest.prompts import PromptFactory, PromptManager
 from palimpzest.utils.model_helpers import resolve_reasoning_effort
+from palimpzest.utils.load_monitor import get_load_monitor
 from palimpzest.utils.trace import get_tracer
 
 # DEFINITIONS
@@ -328,6 +329,7 @@ class Generator(Generic[ContextType, InputType]):
         start_time = time.time()
         completion = None
         completion_text = None
+        load_k = None  # requests of this model in flight when this one started (load monitor)
         try:
             # added for testing purpose, may be removed if needed
             if "generating_messages_only" in kwargs and kwargs["generating_messages_only"]:
@@ -361,7 +363,11 @@ class Generator(Generic[ContextType, InputType]):
 
                 cache_kwargs = self.prompt_manager.get_cache_kwargs()
                 completion_kwargs = {**completion_kwargs, **cache_kwargs}
-                completion = litellm.completion(model=self.model_name, messages=messages, **completion_kwargs)
+                load_k = get_load_monitor().begin(self.model_name)
+                try:
+                    completion = litellm.completion(model=self.model_name, messages=messages, **completion_kwargs)
+                finally:
+                    get_load_monitor().end(self.model_name)
                 end_time = time.time()
                 completion_text = completion.choices[0].message.content
                 usage = completion.usage.model_dump()
@@ -456,6 +462,7 @@ class Generator(Generic[ContextType, InputType]):
             )
             # per-request trace (composite operators such as mixture-of-agents or critique-and-refine issue several
             # requests inside one operator call, in the calling thread)
+            get_load_monitor().record(self.model_name, end_time - start_time, input_text_tokens, output_text_tokens, k=load_k)
             tracer = get_tracer()
             if tracer.enabled:
                 t1 = tracer.now() - (time.time() - end_time)

@@ -30,6 +30,7 @@ from unittest import mock
 import palimpzest as pz
 from palimpzest.constants import Model
 from palimpzest.core.models import GenerationStats
+from palimpzest.utils.load_monitor import get_load_monitor
 from palimpzest.query.generators.generators import Generator
 
 # model_id -> (accuracy, median latency seconds, lognormal sigma, proxy usd per output token)
@@ -53,9 +54,15 @@ def _u01(*key) -> float:
 
 
 class SyntheticLLM:
-    def __init__(self, profiles: dict, latency_scale: float = 1.0, seed: int = 0):
+    def __init__(self, profiles: dict, latency_scale: float = 1.0, seed: int = 0, contention: float = 0.0,
+                 contention_scope: str = "model"):
         self.profiles = profiles
         self.latency_scale = latency_scale
+        # contention: a request's latency is multiplied by (1 + contention * (other requests in flight)), counting the
+        # requests of the same model ("model": one GPU per model) or of every model ("global": one shared GPU)
+        self.contention = contention
+        self.contention_scope = contention_scope
+        self._inflight: dict[str, int] = {}
         self.seed = seed
         self._rng_lock = __import__("threading").Lock()
         self._rng = random.Random(seed)
@@ -72,7 +79,18 @@ class SyntheticLLM:
         model_id = generator.model.model_id
         acc, _, _, usd_per_out = self.profiles[model_id]
         t0 = time.perf_counter()
-        time.sleep(self.latency(model_id))
+        key = model_id if self.contention_scope == "model" else "*"
+        load_k = get_load_monitor().begin(model_id)
+        with self._rng_lock:
+            others = self._inflight.get(key, 0)
+            self._inflight[key] = others + 1
+        try:
+            time.sleep(self.latency(model_id) * (1.0 + self.contention * others))
+        finally:
+            with self._rng_lock:
+                self._inflight[key] -= 1
+            get_load_monitor().end(model_id)
+        get_load_monitor().record(model_id, time.perf_counter() - t0, k=load_k)
         strategy = generator.prompt_strategy
         cand = candidate[0] if isinstance(candidate, list) else candidate
         rid = int(cand["rid"])
@@ -163,7 +181,9 @@ def patched_llm(llm: SyntheticLLM):
 
 def run(args) -> dict:
     profiles = DEFAULT_MODEL_PROFILES
-    llm = SyntheticLLM(profiles, latency_scale=args.latency_scale, seed=args.seed)
+    get_load_monitor().reset()
+    llm = SyntheticLLM(profiles, latency_scale=args.latency_scale, seed=args.seed, contention=args.contention,
+                       contention_scope=args.contention_scope)
     rng = random.Random(args.seed)
     rids = list(range(N_RECORDS))
     rng.shuffle(rids)
@@ -237,6 +257,9 @@ def parse_args(argv=None):
     p.add_argument("--val-examples", type=int, default=20)
     p.add_argument("--test-examples", type=int, default=40)
     p.add_argument("--latency-scale", type=float, default=1.0)
+    p.add_argument("--contention", type=float, default=0.0,
+                   help="latency x (1 + contention * other requests in flight); 0 = unlimited headroom")
+    p.add_argument("--contention-scope", default="model", choices=["model", "global"])
     p.add_argument("--allow-critic", action="store_true")
     p.add_argument("--allow-mixtures", action="store_true")
     p.add_argument("--pipeline-mode", default=None, help="rec | stream | spec | wave | ssp (with --sentinel-strategy pipelined)")

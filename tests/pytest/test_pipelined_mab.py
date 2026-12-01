@@ -16,14 +16,14 @@ import synthetic  # noqa: E402
 BUDGET = 40
 
 
-def run(tmp_path, name, strategy="mab", mode=None, staleness=0, seed=0, budget=BUDGET):
+def run(tmp_path, name, strategy="mab", mode=None, staleness=0, seed=0, budget=BUDGET, extra=()):
     trace = tmp_path / f"{name}.jsonl"
     os.environ["PZ_TRACE_PATH"] = str(trace)
     try:
         args = synthetic.parse_args([
             "--sentinel-strategy", strategy, "--budget", str(budget), "--seed", str(seed),
             "--latency-scale", "0.02", "--val-examples", "12", "--test-examples", "12", "--max-workers", "16",
-        ] + (["--pipeline-mode", mode, "--ssp-staleness", str(staleness)] if mode else []))
+        ] + (["--pipeline-mode", mode, "--ssp-staleness", str(staleness)] if mode else []) + list(extra))
         res = synthetic.run(args)
     finally:
         os.environ.pop("PZ_TRACE_PATH", None)
@@ -46,7 +46,7 @@ def sampling_done(events):
     return [e for e in events if e.get("name") == "sampling_done"][-1]
 
 
-@pytest.mark.parametrize("mode", ["rec", "wave"])
+@pytest.mark.parametrize("mode", ["rec", "wave", "wave-adaptive"])
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_exact_modes_match_sequential_mab(tmp_path, seed, mode):
     seq = run(tmp_path, f"seq{seed}", seed=seed)
@@ -58,7 +58,7 @@ def test_exact_modes_match_sequential_mab(tmp_path, seed, mode):
     assert sampling_done(rec.events)["samples_drawn"] == sampling_done(seq.events)["samples_drawn"]
 
 
-@pytest.mark.parametrize("mode,staleness", [("rec", 0), ("rec", 2), ("wave", 0), ("stream", 0), ("stream", 2), ("spec", 0), ("spec", 1)])
+@pytest.mark.parametrize("mode,staleness", [("rec", 0), ("rec", 2), ("wave", 0), ("wave-stream", 0), ("wave-adaptive", 0), ("wave-stream-adaptive", 0), ("stream", 0), ("stream", 2), ("spec", 0), ("spec", 1)])
 def test_budget_is_respected(tmp_path, mode, staleness):
     out = run(tmp_path, f"{mode}{staleness}", strategy="pipelined", mode=mode, staleness=staleness)
     drawn = sampling_done(out.events)["samples_drawn"]
@@ -109,3 +109,24 @@ def test_terminates_when_sample_space_is_exhausted(tmp_path, mode):
     if mode in ("rec", "wave"):
         assert frontier_updates(out.events) == frontier_updates(seq.events)
         assert out.res["plan_str"] == seq.res["plan_str"]
+
+
+CONTENTION = ["--contention", "1.0", "--contention-scope", "global"]
+
+
+def test_adaptive_keeps_wave_exact_under_contention(tmp_path):
+    # admission control only delays early calls: the bandit still makes the sequential MAB's decisions
+    seq = run(tmp_path, "seq-c", extra=CONTENTION)
+    ad = run(tmp_path, "wave-ad-c", strategy="pipelined", mode="wave-adaptive", extra=CONTENTION)
+    assert frontier_updates(ad.events) == frontier_updates(seq.events)
+    assert ad.res["plan_str"] == seq.res["plan_str"]
+
+
+def test_adaptive_limits_shrink_only_under_contention(tmp_path):
+    big = ["--val-examples", "40"]
+    calm = sampling_done(run(tmp_path, "ad-calm", strategy="pipelined", mode="wave-stream-adaptive", budget=120, extra=big).events)
+    busy = sampling_done(run(tmp_path, "ad-busy", strategy="pipelined", mode="wave-stream-adaptive", budget=120,
+                             extra=big + CONTENTION).events)
+    mean = lambda d: sum(d.values()) / len(d)  # noqa: E731
+    assert mean(busy["limits"]) < mean(calm["limits"])
+    assert busy["deferred"] >= calm["deferred"]

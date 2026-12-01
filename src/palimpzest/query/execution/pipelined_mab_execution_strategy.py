@@ -24,6 +24,15 @@ This strategy removes those barriers with a single event loop over individual ca
   (stale-synchronous parallel). New rounds are planned from the frontiers as they are at launch time, and
   (operator, record) pairs already planned are reserved so they are not sampled twice.
 * Each operator's frontier is updated when that operator finishes a round, as in the sequential version.
+* Planning and forwarding are independent: "wave-stream" / "wave-spec" combine wave planning with stream / spec
+  forwarding (approximate, like stream / spec).
+* "-adaptive" (suffix on any mode): early work, i.e. calls of rounds newer than the oldest active round and calls
+  released by a provisional (stream/spec) forward, is admitted only while every model it uses has fewer requests in
+  flight than its limit. Limits follow the models' latency inflation (palimpzest.utils.load_monitor): additive
+  increase while latency is near its least-loaded level, multiplicative decrease when it inflates (AIMD, as in TCP
+  congestion control). Base work (what "rec" does in the oldest round) is never held back, so under contention the
+  strategy degrades towards "rec" and with headroom it overlaps fully. Admission only changes timing, not which
+  calls run, so it keeps the exactness of "wave".
 * "wave" (exact overlapping rounds): forwarding as in "rec", but operator i plans round r+1 as soon as operators
   0..i have finished round r, instead of waiting for the whole round. Its own (operator, record) samples only depend
   on its own frontier, which is already final for round r; the records requested by other operators (which the
@@ -50,12 +59,19 @@ from palimpzest.query.operators.filter import NonLLMFilter
 from palimpzest.query.operators.join import JoinOp
 from palimpzest.query.operators.physical import PhysicalOperator
 from palimpzest.query.optimizer.plan import SentinelPlan
+from palimpzest.utils.load_monitor import get_load_monitor
 from palimpzest.utils.trace import get_tracer
 from palimpzest.validator.validator import Validator
 
 logger = logging.getLogger(__name__)
 
-PIPELINE_MODES = ("rec", "stream", "spec", "wave")
+PIPELINE_MODES = ("rec", "stream", "spec", "wave", "wave-stream", "wave-spec")
+# adaptive overlap control (suffix "-adaptive" on any mode)
+ADAPTIVE_INIT_LIMIT = 8.0      # initial concurrent requests per model admitted for early work
+ADAPTIVE_HIGH = 1.5            # latency inflation above which the limit shrinks
+ADAPTIVE_LOW = 1.2             # ... and below which it grows
+ADAPTIVE_DECREASE = 0.85       # multiplicative decrease per completion while inflated
+ADAPTIVE_INCREASE = 0.5        # additive increase per completion while not inflated
 
 
 class PipelinedOpFrontier(OpFrontier):
@@ -123,12 +139,18 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
     def __init__(self, *args, pipeline_mode: str | None = None, ssp_staleness: int = 0, **kwargs):
         super().__init__(*args, **kwargs)
         mode = pipeline_mode or "rec"
+        self.adaptive = mode.endswith("-adaptive")
+        if self.adaptive:
+            mode = mode[: -len("-adaptive")]
         if mode == "ssp":  # alias: record-level forwarding with overlapping rounds
             mode = "rec"
             ssp_staleness = max(1, ssp_staleness)
         if mode not in PIPELINE_MODES:
-            raise ValueError(f"pipeline_mode must be one of {PIPELINE_MODES} (or 'ssp'); got {pipeline_mode}")
-        self.pipeline_mode = mode
+            raise ValueError(f"pipeline_mode must be one of {PIPELINE_MODES} (or 'ssp'), optionally with suffix "
+                             f"'-adaptive'; got {pipeline_mode}")
+        self.pipeline_mode = mode + ("-adaptive" if self.adaptive else "")
+        self.wave = mode.startswith("wave")
+        self.forwarding = "stream" if mode.endswith("stream") else "spec" if mode.endswith("spec") else "rec"
         self.ssp_staleness = max(0, int(ssp_staleness))
         self.num_rollbacks = 0
 
@@ -164,16 +186,24 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         self._ready: deque = deque()
         self._futures: set[Future] = set()
         self._stop = False
+        # adaptive admission state: deferred early calls, requests in flight and limit per model
+        self._deferred: list = []
+        self._deferred_seq = 0
+        self._running: dict[str, int] = defaultdict(int)
+        self._limit: dict[str, float] = defaultdict(lambda: ADAPTIVE_INIT_LIMIT)
+        self._n_deferred = 0
+        self._monitor = get_load_monitor()
         self._tracer = get_tracer()
         self._tracer.emit("mark", name="pipelined_config", t=self._tracer.now(), mode=self.pipeline_mode, staleness=self.ssp_staleness)
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
             self._pool = pool
             self._maybe_launch_rounds()
-            while self._futures or self._ready:
+            while self._futures or self._ready or self._deferred:
                 while self._ready:
                     self._on_call_done(*self._ready.popleft())
                     self._maybe_launch_rounds()
+                self._admit_deferred(force=not self._futures and not self._ready)
                 if not self._futures:
                     continue
                 done, _ = wait(self._futures, return_when=FIRST_COMPLETED)
@@ -184,7 +214,8 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
 
         sampling_cost = plan_stats.get_total_cost_so_far()
         self._tracer.emit("mark", name="sampling_done", t=self._tracer.now(), rounds=self._next_round,
-                          samples_drawn=self._samples_drawn, sampling_cost=sampling_cost, rollbacks=self.num_rollbacks)
+                          samples_drawn=self._samples_drawn, sampling_cost=sampling_cost, rollbacks=self.num_rollbacks,
+                          deferred=self._n_deferred, limits={m: round(v, 1) for m, v in self._limit.items()})
         plan_stats.finish()
         return plan_stats
 
@@ -195,7 +226,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
     def _maybe_launch_rounds(self) -> None:
         if self._stop:
             return
-        if self.pipeline_mode == "wave":
+        if self.wave:
             self._wave_advance()
             return
         while True:
@@ -371,7 +402,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
                         self._dispatch(rs, k, source_indices)
 
     # ------------------------------------------------------------------ calls
-    def _dispatch(self, rs: _RoundState, topo_idx: int, source_indices) -> None:
+    def _dispatch(self, rs: _RoundState, topo_idx: int, source_indices, provisional: bool = False) -> None:
         if source_indices not in rs.pairs[topo_idx]:
             return
         lop = self._lops[topo_idx]
@@ -397,10 +428,72 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
                     record_set, _ = self.cache[key]
                     self._ready.append((rs.r, topo_idx, source_indices, op, input, record_set, None, gen, False))
                     continue
-                if self._is_llm_op(op):
-                    self._inflight_llm += 1
-                t_submit = self._tracer.now()
-                self._futures.add(self._pool.submit(self._run_call, rs.r, topo_idx, source_indices, op, input, gen, t_submit))
+                if not self._is_llm_op(op):
+                    self._submit(rs.r, topo_idx, source_indices, op, input, gen)
+                    continue
+                self._inflight_llm += 1  # committed: counts towards the budget bound even while deferred
+                if self.adaptive and self._is_early(rs.r, provisional) and not self._has_room(op):
+                    self._deferred.append((rs.r, topo_idx, self._deferred_seq, source_indices, op, input, gen, provisional))
+                    self._deferred_seq += 1
+                    self._n_deferred += 1
+                    continue
+                self._submit(rs.r, topo_idx, source_indices, op, input, gen)
+
+    # ------------------------------------------------------------------ adaptive admission
+    @staticmethod
+    def _op_models(op: PhysicalOperator) -> list[str]:
+        models = []
+        for attr in ("model", "aggregator_model", "critic_model", "refine_model"):
+            m = getattr(op, attr, None)
+            if m is not None and hasattr(m, "model_id"):
+                models.append(m.model_id)
+        for m in getattr(op, "proposer_models", None) or []:
+            if hasattr(m, "model_id"):
+                models.append(m.model_id)
+        return sorted(set(models))
+
+    def _is_early(self, r: int, provisional: bool) -> bool:
+        active = self._active_rounds()
+        return provisional or (bool(active) and r > min(active))
+
+    def _has_room(self, op: PhysicalOperator) -> bool:
+        return all(self._running[m] < self._limit[m] for m in self._op_models(op))
+
+    def _submit(self, r, topo_idx, source_indices, op, input, gen) -> None:
+        if self._is_llm_op(op):
+            for m in self._op_models(op):
+                self._running[m] += 1
+        t_submit = self._tracer.now()
+        self._futures.add(self._pool.submit(self._run_call, r, topo_idx, source_indices, op, input, gen, t_submit))
+
+    def _admit_deferred(self, force: bool = False) -> None:
+        """Submit deferred early calls that have room (oldest round, most upstream first); stale ones are dropped."""
+        if not self._deferred:
+            return
+        self._deferred.sort(key=lambda d: (d[0], d[1], d[2]))
+        keep = []
+        for d in self._deferred:
+            r, topo_idx, _, source_indices, op, input, gen, provisional = d
+            rs = self._rounds[r]
+            if gen != rs.gen[topo_idx][source_indices]:
+                self._inflight_llm -= 1  # superseded by a spec rollback before it ran
+                continue
+            if force or not self._is_early(r, provisional) or self._has_room(op):
+                self._submit(r, topo_idx, source_indices, op, input, gen)
+                force = False
+            else:
+                keep.append(d)
+        self._deferred = keep
+
+    def _update_limits(self, op: PhysicalOperator) -> None:
+        for m in self._op_models(op):
+            infl = self._monitor.inflation(m)
+            if infl is None:
+                continue
+            if infl > ADAPTIVE_HIGH:
+                self._limit[m] = max(1.0, self._limit[m] * ADAPTIVE_DECREASE)
+            elif infl < ADAPTIVE_LOW:
+                self._limit[m] = min(float(self.max_workers), self._limit[m] + ADAPTIVE_INCREASE)
 
     @staticmethod
     def _cache_key(op: PhysicalOperator, input) -> int:
@@ -429,6 +522,10 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
 
         if is_new:
             if is_llm:
+                for m in self._op_models(op):
+                    self._running[m] -= 1
+                if self.adaptive:
+                    self._update_limits(op)
                 self._inflight_llm -= 1
                 self._samples_drawn += 1
                 rs.new_samples += 1
@@ -449,7 +546,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         rs.results[topo_idx][source_indices].append((record_set, op))
         rs.outstanding[topo_idx][source_indices] -= 1
 
-        if self.pipeline_mode in ("stream", "spec") and source_indices not in rs.forwarded[topo_idx]:
+        if self.forwarding in ("stream", "spec") and source_indices not in rs.forwarded[topo_idx]:
             champion = rs.max_quality_op[topo_idx]
             ops = rs.pairs[topo_idx][source_indices]
             single_input = len(rs.results[topo_idx][source_indices]) + rs.outstanding[topo_idx][source_indices] == len(ops)
@@ -471,7 +568,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
             self._frontiers[self._lops[nxt]].update_inputs(self._lops[topo_idx], {source_indices: record_sets})
         self._tracer.emit("mark", name="forward", t=self._tracer.now(), round=rs.r, lop=self._lops[topo_idx],
                           src=str(source_indices), provisional=provisional)
-        self._dispatch(rs, nxt, source_indices)
+        self._dispatch(rs, nxt, source_indices, provisional=provisional)
 
     def _resolve(self, rs: _RoundState, topo_idx: int, source_indices) -> None:
         """All calls of topo_idx on source_indices (current generation) are done."""
@@ -485,7 +582,7 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
             forwarded = rs.forwarded[topo_idx][source_indices]
             # keep the downstream input state consistent with the sequential version (best output) for later rounds
             self._frontiers[self._lops[nxt]].update_inputs(self._lops[topo_idx], {source_indices: record_sets})
-            if self.pipeline_mode == "spec" and not self._same_output(best, forwarded):
+            if self.forwarding == "spec" and not self._same_output(best, forwarded):
                 self._rollback(rs, nxt, source_indices)
                 self._dispatch(rs, nxt, source_indices)
         rs.resolved[topo_idx].add(source_indices)
@@ -544,6 +641,6 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
             # as in the sequential MAB: a round without new samples leaves the state unchanged, stop launching rounds
             # (wave mode starts the next round early, so the empty round need not be the latest one; that next round
             # sees the same state and draws nothing either)
-            if rs.new_samples == 0 and (self.pipeline_mode == "wave" or rs.r == self._next_round - 1):
+            if rs.new_samples == 0 and (self.wave or rs.r == self._next_round - 1):
                 self._stop = True
             self._tracer.emit("mark", name="round_done", round=rs.r, t=self._tracer.now(), samples_drawn=self._samples_drawn)
