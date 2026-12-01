@@ -118,3 +118,5 @@
     inferiores (+0,018/+0,024), wave +0,005 [-0,030, +0,035] no limite.
   - 1 GPU: CUAD (5 seeds) rec/stream1 não inferiores, wave no limite; BioDEX (5 seeds, camp2 completa 10) rec
     -0,019, stream1 -0,012, wave -0,040, stream2 -0,045.
+- Adiado (decisão do usuário, 2026-12-01): validação de exatidão em workload real (vLLM VLLM_BATCH_INVARIANT=1 + seed por
+  requisição nos propositores do MoA). Por ora, a variação do vLLM entra como ruído na análise pareada.
