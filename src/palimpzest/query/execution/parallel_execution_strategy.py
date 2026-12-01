@@ -6,12 +6,15 @@ from palimpzest.core.elements.records import DataRecord
 from palimpzest.core.models import PlanStats
 from palimpzest.query.execution.execution_strategy import ExecutionStrategy
 from palimpzest.query.operators.aggregate import AggregateOp
+from palimpzest.query.operators.convert import LLMConvert
+from palimpzest.query.operators.filter import LLMFilter
 from palimpzest.query.operators.distinct import DistinctOp
 from palimpzest.query.operators.join import JoinOp
 from palimpzest.query.operators.limit import LimitScanOp
 from palimpzest.query.operators.scan import ContextScanOp, ScanPhysicalOp
 from palimpzest.query.optimizer.plan import PhysicalPlan
 from palimpzest.utils.progress import create_progress_manager
+from palimpzest.utils.trace import get_tracer
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +101,27 @@ class ParallelExecutionStrategy(ExecutionStrategy):
 
         return output_records
 
+    def _traced(self, operator, topo_idx: int):
+        """Wraps an operator call so the tracer records it (phase="exec"); returns the operator when tracing is off."""
+        tracer = get_tracer()
+        if not tracer.enabled:
+            return operator
+        t_submit = tracer.now()
+        lop = f"{topo_idx}-{getattr(operator, 'logical_op_id', None) or operator.get_full_op_id()}"
+        is_llm = isinstance(operator, (LLMConvert, LLMFilter))
+
+        def call(*args):
+            t_start = tracer.now()
+            out = operator(*args)
+            try:
+                rs = out[0] if isinstance(out, tuple) else out
+                tracer.call(t_submit=t_submit, t_start=t_start, t_end=tracer.now(), record_set=rs, phase="exec", lop=lop,
+                            op=operator.get_full_op_id(), op_name=operator.op_name(), is_llm=is_llm)
+            except Exception:  # tracing must never break execution
+                pass
+            return out
+        return call
+
     def _execute_plan(
             self,
             plan: PhysicalPlan,
@@ -181,7 +205,7 @@ class ParallelExecutionStrategy(ExecutionStrategy):
                         num_records_to_process = min(len(input_queues[unique_full_op_id][source_unique_full_op_id]), operator.limit - len(output_records))
                         for _ in range(num_records_to_process):
                             input_record = input_queues[unique_full_op_id][source_unique_full_op_id].pop(0)
-                            future = executor.submit(operator, input_record)
+                            future = executor.submit(self._traced(operator, topo_idx), input_record)
                             future_queues[unique_full_op_id].append(future)
 
                         # if this is the final operator, add any finished futures to the output_records
@@ -211,14 +235,14 @@ class ParallelExecutionStrategy(ExecutionStrategy):
                         input_records = input_queues[unique_full_op_id][source_unique_full_op_id]
                         if self.batch_size is None:
                             for input_record in input_records:
-                                future = executor.submit(operator, input_record)
+                                future = executor.submit(self._traced(operator, topo_idx), input_record)
                                 future_queues[unique_full_op_id].append(future)
                             input_queues[unique_full_op_id][source_unique_full_op_id].clear()
                         else:
                             batch_size = min(self.batch_size, len(input_records))
                             batch_input_records = input_records[:batch_size]
                             for input_record in batch_input_records:
-                                future = executor.submit(operator, input_record)
+                                future = executor.submit(self._traced(operator, topo_idx), input_record)
                                 future_queues[unique_full_op_id].append(future)
                             input_queues[unique_full_op_id][source_unique_full_op_id] = input_records[batch_size:]
 
@@ -273,7 +297,10 @@ class ParallelExecutionStrategy(ExecutionStrategy):
         #       because the progress manager cannot get a handle to the console 
         try:
             # execute plan
+            tracer = get_tracer()
+            tracer.emit("mark", name="exec_start", t=tracer.now(), plan=[f"{i}-{op.op_name()}" for i, op in enumerate(plan)])
             output_records, plan_stats = self._execute_plan(plan, input_queues, future_queues, plan_stats)
+            tracer.emit("mark", name="exec_done", t=tracer.now(), n_out=len(output_records))
 
         finally:
             # finish progress tracking

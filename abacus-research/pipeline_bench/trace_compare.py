@@ -19,7 +19,7 @@ def summarize(path):
     with open(path, errors="replace") as f:
         for line in f:
             e = json.loads(line)
-            if e.get("ev") == "call" and e.get("is_llm"):
+            if e.get("ev") == "call" and e.get("is_llm") and e.get("phase") != "exec":
                 calls.append(e)
             elif e.get("name") == "sampling_done":
                 done = e
