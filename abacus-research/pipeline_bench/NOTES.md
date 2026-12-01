@@ -136,3 +136,15 @@ inferior > -0,03.
 - BioDEX com 1 GPU: só stream1 fecha a não inferioridade; rec e wave ficam no nível do ruído do controle mabw256
   (-0,013 [-0,039]), que decide igual ao mab: compatível com a variação do vLLM, não com perda sistemática.
 - Contenção continua sendo o limite: com 1 GPU os ganhos caem (CUAD 0,99-1,19x).
+
+## Modo combinado e controle adaptativo (2026-12-01)
+- `wave-stream` / `wave-spec`: planejamento wave + encaminhamento stream/spec (aproximados). Sufixo `-adaptive` em
+  qualquer modo: trabalho adiantado (rodadas mais novas que a mais antiga ativa, encaminhamentos provisórios) só
+  entra se cada modelo usado estiver abaixo do seu limite de requisições simultâneas; limite por AIMD sobre a inflação
+  de latência (palimpzest/utils/load_monitor.py: mediana recente da latência normalizada por tokens / mediana no
+  menor nível de concorrência observado). Trabalho base nunca é segurado; wave-adaptive continua exato (teste).
+- Sintético (10 seeds, orç. 150, results/sweep_adaptive_*): sem contenção wave-stream 1,46x (wave 1,37x, stream 1,09x),
+  qualidade igual. Adaptativo empata com o não adaptativo em todas as condições: no modelo de contenção do sintético
+  a vazão total sempre cresce com a concorrência, então segurar trabalho nunca ajuda. O caso que ele deve resolver
+  (GPU real saturada, trabalho adiantado competindo com o caminho crítico; BioDEX 3 GPUs: wave 1,22x < rec 1,35x)
+  só aparece com modelos reais -> camp3 (BioDEX 3 GPUs, BioDEX 1 GPU, CUAD 3 GPUs; seeds 10-14; 7 braços).
