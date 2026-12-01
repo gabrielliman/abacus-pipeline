@@ -1,0 +1,5 @@
+camp3bx-bx-s10	ABACUS_STEPS=biodex ABACUS_BIODEX_SUITE=polyaxon/suites/camp3bx_biodex_s10.tsv ABACUS_TIMEOUT=18000 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
+camp3bx-bx-s11	ABACUS_STEPS=biodex ABACUS_BIODEX_SUITE=polyaxon/suites/camp3bx_biodex_s11.tsv ABACUS_TIMEOUT=18000 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
+camp3bx-bx-s12	ABACUS_STEPS=biodex ABACUS_BIODEX_SUITE=polyaxon/suites/camp3bx_biodex_s12.tsv ABACUS_TIMEOUT=18000 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
+camp3bx-bx-s13	ABACUS_STEPS=biodex ABACUS_BIODEX_SUITE=polyaxon/suites/camp3bx_biodex_s13.tsv ABACUS_TIMEOUT=18000 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
+camp3bx-bx-s14	ABACUS_STEPS=biodex ABACUS_BIODEX_SUITE=polyaxon/suites/camp3bx_biodex_s14.tsv ABACUS_TIMEOUT=18000 ABACUS_VLLM_ARGS=--no-enable-prefix-caching	1
