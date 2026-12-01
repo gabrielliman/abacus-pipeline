@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import warnings
 from copy import deepcopy
@@ -22,6 +23,7 @@ from palimpzest.core.elements.records import DataRecord
 from palimpzest.core.models import GenerationStats
 from palimpzest.prompts import PromptFactory, PromptManager
 from palimpzest.utils.model_helpers import resolve_reasoning_effort
+from palimpzest.utils.trace import get_tracer
 
 # DEFINITIONS
 GenerationOutput = tuple[dict, str | None, GenerationStats, list[dict]]
@@ -452,6 +454,13 @@ class Generator(Generic[ContextType, InputType]):
                 cost_per_record=total_cost,
                 total_llm_calls=1,
             )
+            # per-request trace (composite operators such as mixture-of-agents or critique-and-refine issue several
+            # requests inside one operator call, in the calling thread)
+            tracer = get_tracer()
+            if tracer.enabled:
+                t1 = tracer.now() - (time.time() - end_time)
+                tracer.emit("req", model=self.model_name, t0=t1 - (end_time - start_time), t1=t1,
+                            in_tok=input_text_tokens, out_tok=output_text_tokens, thread=threading.get_ident())
 
         # pretty print prompt + full completion output for debugging
         prompt, system_prompt = "", ""

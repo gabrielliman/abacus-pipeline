@@ -746,3 +746,27 @@ class TestVLLMModelSupport:
         assert kwargs["api_base"] == "http://localhost:8000/v1"
         assert kwargs["max_tokens"] == 128
         assert "api_key" in kwargs
+
+
+@patch("palimpzest.query.generators.generators.litellm.completion")
+def test_vllm_request_tokens_traced_and_cost_gated(mock_completion, sample_record, output_schema, mock_litellm_response, tmp_path, monkeypatch):
+    """vLLM prompt tokens are reported (they used to be dropped), enter the cost only with PZ_VLLM_INPUT_COST=1,
+    and every LLM request is traced as a `req` event (thread + tokens) when PZ_TRACE_PATH is set."""
+    import json as _json
+    mock_completion.return_value = mock_litellm_response
+    trace = tmp_path / "t.jsonl"
+    monkeypatch.setenv("PZ_TRACE_PATH", str(trace))
+    model = Model("hosted_vllm/Qwen/Qwen2.5-7B-Instruct", api_base="http://localhost:8000/v1",
+                  specs_overrides={"usd_per_input_token": 1e-6, "usd_per_output_token": 2e-6})
+    fields = {k: FieldInfo.from_annotation(v) for k, v in output_schema.model_fields.items()}
+    costs = {}
+    for gate in ("0", "1"):
+        monkeypatch.setenv("PZ_VLLM_INPUT_COST", gate)
+        gen = Generator(model=model, prompt_strategy=PromptStrategy.MAP, reasoning_effort="default")
+        _, _, stats, _ = gen(candidate=sample_record, fields=fields, prompt="p", parse_answer=lambda x: x, output_schema=output_schema)
+        assert stats.input_text_tokens == 20
+        costs[gate] = stats.cost_per_record
+    assert costs["0"] == pytest.approx(10 * 2e-6)
+    assert costs["1"] == pytest.approx(20 * 1e-6 + 10 * 2e-6)
+    reqs = [_json.loads(line) for line in open(trace) if '"req"' in line]
+    assert len(reqs) == 2 and all(r["in_tok"] == 20 and r["out_tok"] == 10 and r["t1"] >= r["t0"] and r["thread"] for r in reqs)

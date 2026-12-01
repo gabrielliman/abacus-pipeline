@@ -73,7 +73,8 @@ class Tracer:
                 }
             except Exception:  # tracing must never break execution
                 pass
-        self.emit("call", t_submit=t_submit, t_start=t_start, t_end=t_end, **stats, **fields)
+        # the operator runs in the calling (worker) thread: lets `req` events (one per LLM request) be matched to it
+        self.emit("call", t_submit=t_submit, t_start=t_start, t_end=t_end, thread=threading.get_ident(), **stats, **fields)
 
 
 _TRACER: Tracer | None = None
