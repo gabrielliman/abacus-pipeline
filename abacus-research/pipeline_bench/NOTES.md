@@ -108,3 +108,13 @@
     (-0,040 [-0,061, -0,025]); com 3 GPUs o wave fica em +0,038. Como o wave decide igual ao mab quando as saídas
     são as mesmas, a diferença vem da não determinação do vLLM e da execução do plano final: precisa de mais seeds.
   - Plano final idêntico ao do mab em 0% dos runs (inclusive mabw256): vLLM não determinístico.
+
+## Decisão de escopo (2026-12-01)
+- Métricas do artigo: tempo de otimização (speedup) e qualidade do plano final no teste (não inferioridade). O tempo de
+  execução do plano final fica fora: as mudanças só tocam o otimizador, e a execução de um mesmo plano é idêntica.
+  (Para registro: com o mesmo plano, o ganho total otimização+execução seria 1,1-1,25x.)
+- Qualidade com os dados até agora (camp1 + camp2 parcial, delta 0,03):
+  - 3 GPUs: CUAD (10 seeds) rec/wave/stream1 não inferiores (|Δ| <= 0,006); BioDEX (8 seeds) rec e stream1 não
+    inferiores (+0,018/+0,024), wave +0,005 [-0,030, +0,035] no limite.
+  - 1 GPU: CUAD (5 seeds) rec/stream1 não inferiores, wave no limite; BioDEX (5 seeds, camp2 completa 10) rec
+    -0,019, stream1 -0,012, wave -0,040, stream2 -0,045.
