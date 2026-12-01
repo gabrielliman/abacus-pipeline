@@ -130,7 +130,8 @@ function panel(host, title, sub, phase, T, kind) {
 function draw(c) {
   const {box, phase, T, kind} = c;
   const W = box.clientWidth; if (!W) return;
-  const narrow = W < 560, LW = narrow ? 112 : 190, R = 10, laneH = 4, gap = 3, topBand = kind === "exec" ? (phase.spans.length * 13 + 6) : 16;
+  const maxLanes = Math.max(1, ...phase.rows.map(r => r.lanes));
+  const narrow = W < 560, LW = narrow ? 112 : 190, R = 10, laneH = maxLanes > 24 ? 2 : maxLanes > 12 ? 3 : 4, gap = 3, topBand = kind === "exec" ? (phase.spans.length * 13 + 6) : 16;
   const rows = phase.rows; let y = topBand;
   const ys = rows.map(r => { const h = Math.max(12, r.lanes * laneH + 2); const o = {y, h}; y += h + gap; return o; });
   const H = y + 22;
@@ -149,7 +150,7 @@ function draw(c) {
   if (kind === "exec") phase.spans.forEach(([n, a, b], i) => { const yy = 2 + i * 13; s += `<rect x="${x(a)}" y="${yy}" width="${Math.max(2, x(b) - x(a))}" height="9" rx="2" fill="var(--rule)"/><text x="${x(a) + 4}" y="${yy + 8.5}" style="fill:var(--ink);font-size:11px">${esc(n)} · ${fmt(a)}–${fmt(b)}s</text>`; });
   phase.bars.forEach(([ri, lane, a, b], k) => {
     const r = rows[ri], yy = ys[ri].y + lane * laneH;
-    s += `<rect data-k="${k}" x="${x(a)}" y="${yy}" width="${Math.max(1, x(b) - x(a))}" height="${laneH - 1}" rx="1" fill="var(${MC[r.model] || "--m4"})"/>`;
+    s += `<rect data-k="${k}" x="${x(a)}" y="${yy}" width="${Math.max(1, x(b) - x(a))}" height="${Math.max(1.5, laneH - 1)}" rx="1" fill="var(${MC[r.model] || "--m4"})"/>`;
   });
   box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${s}</svg>`;
   box.querySelector("svg").addEventListener("pointermove", ev => {
@@ -187,7 +188,8 @@ $("a").addEventListener("change", render);
 fetch("data/index.json").then(r => r.json()).then(ix => {
   index = ix;
   const gs = groups();
-  opts($("g"), gs.map(g => [g, g]), gs.includes("BioDEX, 3 GPUs") ? "BioDEX, 3 GPUs" : gs[0]);
+  const first = index.find(e => e.has_exec);
+  opts($("g"), gs.map(g => [g, g]), first ? first.group : gs.includes("BioDEX, 3 GPUs") ? "BioDEX, 3 GPUs" : gs[0]);
   refreshSeeds();
   const withExec = index.find(e => e.group === $("g").value && e.has_exec);
   if (withExec) $("s").value = String(withExec.seed);
