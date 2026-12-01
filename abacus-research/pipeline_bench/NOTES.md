@@ -120,3 +120,19 @@
     -0,019, stream1 -0,012, wave -0,040, stream2 -0,045.
 - Adiado (decisão do usuário, 2026-12-01): validação de exatidão em workload real (vLLM VLLM_BATCH_INVARIANT=1 + seed por
   requisição nos propositores do MoA). Por ora, a variação do vLLM entra como ruído na análise pareada.
+
+## Resultado final camp1 + camp2 (2026-12-01; tabelas em results/camp1_camp2_summary.txt)
+Speedup do tempo de otimização (média geométrica pareada, IC 95%) e Δqualidade [IC 95%]; não inferior = limite
+inferior > -0,03.
+
+| grupo | seeds | rec | wave | stream1 |
+|---|---|---|---|---|
+| CUAD orç. 250, 3 GPUs | 10 | 1,20x, +0,003 [-0,007] NI | 1,39x, -0,000 [-0,012] NI | 1,46x, +0,006 [-0,006] NI |
+| BioDEX, 3 GPUs | 10 | 1,35x, +0,014 [-0,005] NI | 1,22x, +0,002 [-0,025] NI | 1,45x, +0,015 [-0,011] NI |
+| CUAD orç. 250, 1 GPU | 5 | 0,99x, +0,017 [-0,018] NI | 1,19x, +0,008 [-0,030] limite | 1,06x, +0,027 [-0,015] NI |
+| BioDEX, 1 GPU | 10 | 1,23x, -0,016 [-0,037] | 1,17x, -0,011 [-0,042] | 1,25x, -0,006 [-0,026] NI |
+
+- Com 1 modelo por GPU, todos os braços são não inferiores; stream1 é o mais rápido (1,45-1,46x).
+- BioDEX com 1 GPU: só stream1 fecha a não inferioridade; rec e wave ficam no nível do ruído do controle mabw256
+  (-0,013 [-0,039]), que decide igual ao mab: compatível com a variação do vLLM, não com perda sistemática.
+- Contenção continua sendo o limite: com 1 GPU os ganhos caem (CUAD 0,99-1,19x).
