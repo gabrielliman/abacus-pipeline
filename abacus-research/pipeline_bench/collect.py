@@ -39,6 +39,8 @@ def main():
     for raw in sys.argv[1:]:
         for metrics in sorted(glob.glob(os.path.join(raw, "**", "opt-profiling-data", "*-metrics.json"), recursive=True)):
             run_dir = os.path.dirname(os.path.dirname(metrics))
+            if f"{os.sep}outputs{os.sep}" in os.path.relpath(run_dir, raw):  # partial copy next to bundle/
+                continue
             name = os.path.basename(run_dir)
             workload = os.path.basename(os.path.dirname(run_dir))
             m = re.fullmatch(r"(.+)-s(\d+)", name)

@@ -158,3 +158,23 @@ inferior > -0,03.
   - Regra consistente nas duas campanhas (camp2 e camp3): plano com muitos operadores LLM em sequência (CUAD, 5 maps)
     -> wave > rec e wave-stream/stream1 no topo; plano raso (BioDEX, 2 maps) -> rec > wave e stream1 no topo.
   - Qualidade: sem perda sistemática; desvios de 5 seeds (ex. rec no CUAD -0,024) no nível do ruído do vLLM.
+
+## Modo auto e erro de rótulo do braço "rec" (2026-12-02)
+
+- Implementado `auto-exact` (wave se profundidade >= 3, senão rec) e `auto-fast` (wave-stream / stream1).
+  Profundidade = operadores lógicos de geração (map/filter LLM); o top-k do BioDEX (índice chromadb, que
+  `_is_llm_op` conta como LLM) não conta. CUAD 5 cat. = 5, CUAD 2 cat. = 2, BioDEX = 2.
+- **Erro de rótulo:** `local_models.py` define `--ssp-staleness` com default **1**, e os demos o repassam sempre que
+  `--pipeline-mode` é dado. Logo o braço "rec" de TODAS as campanhas reais (camp1-camp4) rodou como rec +
+  staleness 1 (= "ssp", rodadas sobrepostas, aproximado), não como o rec exato. `wave`/`wave-stream` ignoram a
+  staleness (só o caminho por rodadas a lê) e `stream1` a pede explicitamente: esses estão corretos. Nos traces,
+  a marca `pipelined_config` mostra a staleness real. No sintético o default é 0 (rec lá é exato).
+  -> nas tabelas, ler "rec" das campanhas reais como "rec1"/"ssp"; a frase "rec é exato e dá 1,2-1,35x" não vale.
+- camp4 (seeds 15-19, 3 GPUs; CUAD 5 cat., CUAD 2 cat., BioDEX): nos grupos rasos, `auto-exact` roda o rec
+  EXATO (staleness 0 forçada), a primeira medição dele com modelos reais. 1º job (CUAD 2 cat., s15): rec exato
+  292 s ~ mab 288 s (1,0x), wave 225 s (1,28x), rec1 175 s, stream1 165 s, auto-fast (= stream1) 192 s.
+  Se isso se repetir, a regra do auto-exact está errada: entre os modos exatos, wave domina e auto-exact deveria
+  ser sempre wave; a vantagem do "rec" em planos rasos vinha da sobreposição de rodadas, não do encaminhamento
+  por registro.
+- Não mudei o default no meio da camp4 (os jobs ainda não submetidos fazem upload do código no momento da
+  submissão; mudar agora misturaria os dois significados de "rec" na mesma campanha). Corrigir depois da camp4.
