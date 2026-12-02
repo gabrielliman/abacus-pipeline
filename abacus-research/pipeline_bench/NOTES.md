@@ -178,3 +178,29 @@ inferior > -0,03.
   por registro.
 - Não mudei o default no meio da camp4 (os jobs ainda não submetidos fazem upload do código no momento da
   submissão; mudar agora misturaria os dois significados de "rec" na mesma campanha). Corrigir depois da camp4.
+
+### camp4 completa (2026-12-02; results/camp4_summary.txt, camp4_runs.jsonl)
+
+Speedup do tempo de otimização vs. mab, 5 seeds (15-19), 3 GPUs. Todas as escolhas do auto foram as previstas
+(CUAD 5 cat.: depth 5 -> wave / wave-stream; CUAD 2 cat. e BioDEX: depth 2 -> rec exato / stream1).
+
+| grupo (depth) | rec exato (auto-exact) | wave | rec1 ("rec") | stream1 | wave-stream | auto-fast |
+|---|---|---|---|---|---|---|
+| CUAD 5 cat. (5) | (= wave) 1,29x | 1,33x | 1,29x | 1,38x | 1,39x | 1,35x |
+| CUAD 2 cat. (2) | 1,07x | 1,29x | 1,57x | 1,68x | 1,31x | 1,55x |
+| BioDEX (2) | 0,96x | 1,24x | 1,29x | 1,52x | 1,22x | 1,31x |
+
+- **rec exato não acelera** (1,07x / 0,96x). Entre os modos exatos, wave domina em toda profundidade
+  (1,24-1,33x). A regra "raso -> rec" do auto-exact estava apoiada no rótulo errado; auto-exact = wave sempre.
+- **auto-fast não supera stream1**: stream1 é o melhor ou empata (CUAD 5: 1,38 vs 1,39) nos três grupos. Em
+  camp2/camp3 no CUAD 5 cat., wave-stream 1,43 vs stream1 1,33 (camp3) e stream1 1,46 (camp2): sem ordem estável.
+  O corte por profundidade não se paga além do ruído; o modo rápido recomendado é stream1.
+- auto-fast (raso) e stream1 têm configuração idêntica (traces conferem), mas auto-fast foi mais lento em 9/10
+  pares. Causa: trajetórias do bandit divergem pelo não determinismo do vLLM (BioDEX s18: stream1 256 reqs 1.5B /
+  570 14B; auto-fast 32 / 669 -> mais 14B, mais lento). auto-fast roda sempre logo depois de auto-exact na
+  rotação (posição não separável com n=5). Leitura: braços idênticos diferem até ~1,3x num seed; diferenças
+  entre modos abaixo de ~0,1x no speedup médio de 5 seeds não são conclusivas.
+- Não inferioridade (delta 0,03) falha com n=5 para alguns braços por largura do IC (ex. wave CUAD 5:
+  -0,011 [-0,039, +0,020]); nenhuma perda média maior que 0,015.
+- Corrigido: `local_models.py --ssp-staleness` agora tem default 0 (rec = exato). Campanhas futuras: usar braço
+  `rec1` para o antigo "rec".

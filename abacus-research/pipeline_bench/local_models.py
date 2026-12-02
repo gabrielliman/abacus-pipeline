@@ -48,4 +48,4 @@ def add_local_model_args(parser) -> None:
     parser.add_argument("--max-workers", default=64, type=int, help="max concurrent LLM calls")
     parser.add_argument("--pipeline-mode", default=None, type=str,
                         help="pipelined sentinel strategy variant (stream | ssp | spec); requires --sentinel-execution-strategy pipelined")
-    parser.add_argument("--ssp-staleness", default=1, type=int, help="max rounds a downstream op may run ahead (ssp)")
+    parser.add_argument("--ssp-staleness", default=0, type=int, help="max rounds a downstream op may run ahead (0 = exact rec; ssp alias forces >= 1)")

@@ -1,3 +1,4 @@
+# NOTE (2026-12-02): the "rec" arm in real campaigns ran with ssp_staleness=1 (CLI default) = "rec1", not exact rec. See NOTES.md.
 == cuad3
 variant                              n  opt_time       speedup (95% CI)             d_quality (95% C
 mab                                 10    202.34   1.00x [ 1.00,  1.00]    +0.000 [+0.000, +0.000]  
