@@ -40,7 +40,7 @@ This strategy removes those barriers with a single event loop over individual ca
   Round r+1 is only started early when an upper bound on the samples drawn by the end of round r is below the
   budget (otherwise it waits for round r to finish and decides exactly), so the bandit makes the same decisions
   as the sequential MAB while upstream operators run ahead of slow downstream ones (a software pipeline).
-* "auto-exact" / "auto-fast": choose by plan depth (LLM logical operators, threshold AUTO_DEPTH, env PZ_AUTO_DEPTH):
+* "auto-exact" / "auto-fast": choose by plan depth (LLM map/filter logical operators, threshold AUTO_DEPTH, env PZ_AUTO_DEPTH):
   deep plans use "wave" / "wave-stream", shallow ones "rec" / "stream" with ssp_staleness=1. The choice is logged
   and traced as an "auto_choice" mark.
 
@@ -59,7 +59,8 @@ from palimpzest.core.elements.records import DataRecordSet
 from palimpzest.core.models import SentinelPlanStats
 from palimpzest.query.execution.mab_execution_strategy import MABExecutionStrategy, OpFrontier
 from palimpzest.query.operators.aggregate import AggregateOp
-from palimpzest.query.operators.filter import NonLLMFilter
+from palimpzest.query.operators.convert import LLMConvert
+from palimpzest.query.operators.filter import LLMFilter, NonLLMFilter
 from palimpzest.query.operators.join import JoinOp
 from palimpzest.query.operators.physical import PhysicalOperator
 from palimpzest.query.optimizer.plan import SentinelPlan
@@ -170,9 +171,11 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         self.forwarding = "stream" if mode.endswith("stream") else "spec" if mode.endswith("spec") else "rec"
         self.ssp_staleness = max(0, int(staleness))
 
-    def _plan_depth(self, plan: SentinelPlan) -> int:
-        """Number of logical operators implemented by LLM calls (scans and non-LLM top-k do not count)."""
-        return sum(1 for _, op_set in plan if op_set and self._is_llm_op(op_set[0]))
+    @staticmethod
+    def _plan_depth(plan: SentinelPlan) -> int:
+        """Number of logical operators that issue LLM generation requests (semantic maps / filters). Scans and
+        embedding-index top-k (which _is_llm_op counts, but which never queues on the model servers) do not count."""
+        return sum(1 for _, op_set in plan if any(isinstance(op, (LLMConvert, LLMFilter)) for op in op_set))
 
     def _resolve_auto(self, plan: SentinelPlan) -> None:
         depth = self._plan_depth(plan)

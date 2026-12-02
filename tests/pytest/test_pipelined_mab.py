@@ -167,3 +167,19 @@ def test_auto_depth_threshold_is_configurable(tmp_path, monkeypatch):
     monkeypatch.setattr(pm, "AUTO_DEPTH", 4)
     out = run(tmp_path, "auto-thr", strategy="pipelined", mode="auto-exact")
     assert auto_choice(out.events)["mode"] == "rec"
+
+
+def test_plan_depth_ignores_embedding_topk():
+    from unittest import mock
+
+    from palimpzest.query.execution.pipelined_mab_execution_strategy import PipelinedMABExecutionStrategy as S
+    from palimpzest.query.operators.convert import LLMConvert
+    from palimpzest.query.operators.filter import LLMFilter
+    from palimpzest.query.operators.topk import TopKOp
+
+    def ops(cls):
+        return [mock.MagicMock(spec=cls)]
+    scan = [mock.MagicMock()]
+    # BioDEX-like: scan -> map -> top-k (embedding index) -> map
+    assert S._plan_depth([("s", scan), ("m1", ops(LLMConvert)), ("k", ops(TopKOp)), ("m2", ops(LLMConvert))]) == 2
+    assert S._plan_depth([("s", scan), ("m1", ops(LLMConvert)), ("f", ops(LLMFilter)), ("m2", ops(LLMConvert))]) == 3
