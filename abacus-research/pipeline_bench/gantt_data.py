@@ -20,7 +20,7 @@ import sys
 import unicodedata
 
 ARMS = ["mab", "mabw256", "rec", "wave", "stream0", "stream1", "stream2", "spec1", "wave-stream", "wave-adaptive",
-        "wave-stream-adaptive"]
+        "wave-stream-adaptive", "auto-exact", "auto-fast"]
 OP_SHORT = {"MixtureOfAgentsConvert": "MoA", "MixtureOfAgentsFilter": "MoA", "CritiqueAndRefineConvert": "Critic",
             "CritiqueAndRefineFilter": "Critic", "LLMConvertBonded": "Bonded", "LLMFilter": "Filter",
             "MarshalAndScanDataOp": "Scan", "TopKOp": "TopK", "RAGConvert": "RAG", "SplitConvert": "Split"}
@@ -35,6 +35,8 @@ def group_of(job: str) -> str | None:
         "camp1g3-cuad": "CUAD, orçamento 250, 3 GPUs", "camp2g3-cuad": "CUAD, orçamento 250, 3 GPUs",
         "camp1g3-bx": "BioDEX, 3 GPUs", "camp2g3-bx": "BioDEX, 3 GPUs",
         "camp3g3-cuad": "CUAD, orçamento 250, 3 GPUs", "camp3g3-bx": "BioDEX, 3 GPUs", "camp3bx-bx": "BioDEX, 1 GPU",
+        "camp4c5-cuad": "CUAD, orçamento 250, 3 GPUs", "camp4c2-cuad": "CUAD 2 categorias, orçamento 250, 3 GPUs",
+        "camp4bx-bx": "BioDEX, 3 GPUs",
     }.get(camp)
 
 

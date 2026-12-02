@@ -47,6 +47,7 @@ def main():
             with open(metrics) as f:
                 d = json.load(f)
             done = last_mark(os.path.join(run_dir, "trace.jsonl"), "sampling_done")
+            auto = last_mark(os.path.join(run_dir, "trace.jsonl"), "auto_choice")
             job = os.path.relpath(run_dir, raw).split(os.sep)[0]
             print(json.dumps({
                 "workload": workload, "arm": m.group(1), "seed": int(m.group(2)), "job": job,
@@ -54,6 +55,8 @@ def main():
                 "plan_execution_time": d.get("plan_execution_time"), "optimization_cost": d.get("optimization_cost"),
                 "plan_str": d.get("plan_str"), "samples_drawn": done.get("samples_drawn"), "rounds": done.get("rounds"),
                 "rollbacks": done.get("rollbacks"),
+                "auto_choice": (auto.get("mode", "") + (str(auto["staleness"]) if auto.get("staleness") else "")) or None,
+                "plan_depth": auto.get("depth"),
             }))
 
 
