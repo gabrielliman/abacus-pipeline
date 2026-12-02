@@ -40,6 +40,9 @@ This strategy removes those barriers with a single event loop over individual ca
   Round r+1 is only started early when an upper bound on the samples drawn by the end of round r is below the
   budget (otherwise it waits for round r to finish and decides exactly), so the bandit makes the same decisions
   as the sequential MAB while upstream operators run ahead of slow downstream ones (a software pipeline).
+* "auto-exact" / "auto-fast": choose by plan depth (LLM logical operators, threshold AUTO_DEPTH, env PZ_AUTO_DEPTH):
+  deep plans use "wave" / "wave-stream", shallow ones "rec" / "stream" with ssp_staleness=1. The choice is logged
+  and traced as an "auto_choice" mark.
 
 Only linear plans of scan / convert / filter / top-k (and other single-input operators) are pipelined; plans with
 joins or aggregates fall back to the sequential MAB.
@@ -47,6 +50,7 @@ joins or aggregates fall back to the sequential MAB.
 from __future__ import annotations
 
 import logging
+import os
 from collections import defaultdict, deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -66,6 +70,12 @@ from palimpzest.validator.validator import Validator
 logger = logging.getLogger(__name__)
 
 PIPELINE_MODES = ("rec", "stream", "spec", "wave", "wave-stream", "wave-spec")
+# "auto-*" modes pick a concrete mode from the plan depth (number of LLM logical operators): deep plans gain from
+# wave planning (overlapping rounds across many operators), shallow plans from record-level forwarding alone.
+#   auto-exact: wave if depth >= AUTO_DEPTH else rec           (both make the sequential MAB's decisions)
+#   auto-fast:  wave-stream if depth >= AUTO_DEPTH else stream with ssp_staleness=1
+AUTO_MODES = ("auto-exact", "auto-fast")
+AUTO_DEPTH = int(os.environ.get("PZ_AUTO_DEPTH", "3"))
 # adaptive overlap control (suffix "-adaptive" on any mode)
 ADAPTIVE_INIT_LIMIT = 8.0      # initial concurrent requests per model admitted for early work
 ADAPTIVE_HIGH = 1.5            # latency inflation above which the limit shrinks
@@ -145,14 +155,37 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         if mode == "ssp":  # alias: record-level forwarding with overlapping rounds
             mode = "rec"
             ssp_staleness = max(1, ssp_staleness)
-        if mode not in PIPELINE_MODES:
-            raise ValueError(f"pipeline_mode must be one of {PIPELINE_MODES} (or 'ssp'), optionally with suffix "
-                             f"'-adaptive'; got {pipeline_mode}")
+        if mode not in PIPELINE_MODES + AUTO_MODES:
+            raise ValueError(f"pipeline_mode must be one of {PIPELINE_MODES + AUTO_MODES} (or 'ssp'), optionally "
+                             f"with suffix '-adaptive'; got {pipeline_mode}")
         self.pipeline_mode = mode + ("-adaptive" if self.adaptive else "")
+        self.auto = mode if mode in AUTO_MODES else None
+        self.ssp_staleness = max(0, int(ssp_staleness))
+        self._set_mode(mode if self.auto is None else "rec", self.ssp_staleness)
+        self.auto_choice: str | None = None
+        self.num_rollbacks = 0
+
+    def _set_mode(self, mode: str, staleness: int) -> None:
         self.wave = mode.startswith("wave")
         self.forwarding = "stream" if mode.endswith("stream") else "spec" if mode.endswith("spec") else "rec"
-        self.ssp_staleness = max(0, int(ssp_staleness))
-        self.num_rollbacks = 0
+        self.ssp_staleness = max(0, int(staleness))
+
+    def _plan_depth(self, plan: SentinelPlan) -> int:
+        """Number of logical operators implemented by LLM calls (scans and non-LLM top-k do not count)."""
+        return sum(1 for _, op_set in plan if op_set and self._is_llm_op(op_set[0]))
+
+    def _resolve_auto(self, plan: SentinelPlan) -> None:
+        depth = self._plan_depth(plan)
+        deep = depth >= AUTO_DEPTH
+        if self.auto == "auto-exact":
+            mode, staleness = ("wave", 0) if deep else ("rec", 0)
+        else:
+            mode, staleness = ("wave-stream", 0) if deep else ("stream", 1)
+        self._set_mode(mode, staleness)
+        self.auto_choice = mode if staleness == 0 else f"{mode}{staleness}"
+        logger.info(f"{self.auto}: plan depth {depth} (threshold {AUTO_DEPTH}) -> {self.auto_choice}")
+        get_tracer().emit("mark", name="auto_choice", t=get_tracer().now(), auto=self.auto, depth=depth,
+                          threshold=AUTO_DEPTH, mode=mode, staleness=staleness)
 
     # ------------------------------------------------------------------ plan support
     def _is_pipelinable(self, plan: SentinelPlan, lops: list[str]) -> bool:
@@ -175,6 +208,8 @@ class PipelinedMABExecutionStrategy(MABExecutionStrategy):
         if not self._is_pipelinable(plan, lops):
             logger.warning("Plan has joins/aggregates or multiple inputs; falling back to sequential MAB sampling")
             return super()._execute_sentinel_plan(plan, op_frontiers, validator, plan_stats)
+        if self.auto is not None:
+            self._resolve_auto(plan)
 
         self._plan, self._lops, self._frontiers = plan, lops, op_frontiers
         self._validator, self._plan_stats = validator, plan_stats

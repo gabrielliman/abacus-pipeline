@@ -130,3 +130,40 @@ def test_adaptive_limits_shrink_only_under_contention(tmp_path):
     mean = lambda d: sum(d.values()) / len(d)  # noqa: E731
     assert mean(busy["limits"]) < mean(calm["limits"])
     assert busy["deferred"] >= calm["deferred"]
+
+
+def auto_choice(events):
+    return [e for e in events if e.get("name") == "auto_choice"][-1]
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+@pytest.mark.parametrize("shallow", [False, True])
+def test_auto_exact_picks_by_depth_and_matches_sequential_mab(tmp_path, seed, shallow):
+    extra = ["--no-filter"] if shallow else []
+    seq = run(tmp_path, f"seq{seed}{shallow}", seed=seed, extra=extra)
+    auto = run(tmp_path, f"auto{seed}{shallow}", strategy="pipelined", mode="auto-exact", seed=seed, extra=extra)
+    choice = auto_choice(auto.events)
+    assert choice["depth"] == (2 if shallow else 3)
+    assert choice["mode"] == ("rec" if shallow else "wave") and choice["staleness"] == 0
+    assert frontier_updates(auto.events) == frontier_updates(seq.events)
+    assert auto.res["plan_str"] == seq.res["plan_str"]
+    assert sampling_done(auto.events)["samples_drawn"] == sampling_done(seq.events)["samples_drawn"]
+
+
+@pytest.mark.parametrize("shallow", [False, True])
+def test_auto_fast_picks_by_depth_and_respects_budget(tmp_path, shallow):
+    out = run(tmp_path, f"autofast{shallow}", strategy="pipelined", mode="auto-fast",
+              extra=["--no-filter"] if shallow else [])
+    choice = auto_choice(out.events)
+    assert (choice["mode"], choice["staleness"]) == (("stream", 1) if shallow else ("wave-stream", 0))
+    drawn = sampling_done(out.events)["samples_drawn"]
+    last_round = max(e["round"] for e in out.events if e.get("name") == "round_start")
+    last_round_calls = sum(1 for e in out.events if e["ev"] == "call" and e.get("is_llm") and e.get("round") == last_round)
+    assert BUDGET <= drawn < BUDGET + last_round_calls
+
+
+def test_auto_depth_threshold_is_configurable(tmp_path, monkeypatch):
+    from palimpzest.query.execution import pipelined_mab_execution_strategy as pm
+    monkeypatch.setattr(pm, "AUTO_DEPTH", 4)
+    out = run(tmp_path, "auto-thr", strategy="pipelined", mode="auto-exact")
+    assert auto_choice(out.events)["mode"] == "rec"

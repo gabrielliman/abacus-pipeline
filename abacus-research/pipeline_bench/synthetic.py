@@ -12,6 +12,8 @@ Pipeline (records carry a hidden `rid`; ground truth: a* = (7*rid) % 10):
   filter: keep records with a >= 3       label: (a >= 3) == (a* >= 3)
   map2:   compute `b` = 2 * a            label: b == 2 * a*   (only reachable if the upstream `a` was correct)
 
+With --no-filter the plan is map1 -> map2 (2 LLM operators, a shallow plan).
+
 Usage (standalone):
   PZ_TRACE_PATH=trace.jsonl python -I synthetic.py --sentinel-strategy mab --budget 60 --seed 0
 """
@@ -163,9 +165,10 @@ def make_dataset(dataset_id: str, rids: list[int]):
     return pz.MemoryDataset(id=dataset_id, vals=vals, schema=schema)
 
 
-def build_plan(dataset):
+def build_plan(dataset, use_filter: bool = True):
     plan = dataset.sem_map([{"name": "a", "type": int, "desc": "The digit a derived from the text"}])
-    plan = plan.sem_filter("The value of a is at least 3", depends_on=["a"])
+    if use_filter:
+        plan = plan.sem_filter("The value of a is at least 3", depends_on=["a"])
     plan = plan.sem_map([{"name": "b", "type": int, "desc": "Twice the value of a"}], depends_on=["a"])
     return plan
 
@@ -190,7 +193,8 @@ def run(args) -> dict:
     val_rids, test_rids = rids[: args.val_examples], rids[args.val_examples: args.val_examples + args.test_examples]
 
     train_dataset = make_dataset("synthetic", val_rids)
-    plan = build_plan(make_dataset("synthetic", test_rids))
+    use_filter = not getattr(args, "no_filter", False)
+    plan = build_plan(make_dataset("synthetic", test_rids), use_filter=use_filter)
     config_kwargs = dict(
         policy=pz.MaxQuality(),
         optimizer_strategy="pareto",
@@ -223,7 +227,7 @@ def run(args) -> dict:
     kept = {int(r["rid"]): r["b"] for r in out}
     correct = 0
     for rid in test_rids:
-        should_keep = true_a(rid) >= 3
+        should_keep = true_a(rid) >= 3 or not use_filter
         if should_keep:
             correct += int(kept.get(rid) == 2 * true_a(rid))
         else:
@@ -264,6 +268,7 @@ def parse_args(argv=None):
     p.add_argument("--allow-mixtures", action="store_true")
     p.add_argument("--pipeline-mode", default=None, help="rec | stream | spec | wave | ssp (with --sentinel-strategy pipelined)")
     p.add_argument("--ssp-staleness", type=int, default=0)
+    p.add_argument("--no-filter", action="store_true", help="map -> map plan (2 LLM operators) instead of map -> filter -> map")
     p.add_argument("--out", default=None, help="append the result as a JSON line to this file")
     return p.parse_args(argv)
 
