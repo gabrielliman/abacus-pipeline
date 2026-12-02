@@ -38,7 +38,7 @@ overlapping the MAB. Everything runs locally with vLLM (Qwen2.5-Instruct 1.5B / 
   `/mnt/scratch/scheduler/opt-env/bin/python -I`), never execute from inside them.
 - `ops logs` follows a running job and never returns: wrap it in `timeout 60 ... > file`.
 
-## 4. Code map (all on branch `pipelined-mab`, last commit 466c6b2)
+## 4. Code map (all on branch `pipelined-mab`; this handoff is commit 2ee4478 or later)
 
 - `src/palimpzest/query/execution/pipelined_mab_execution_strategy.py`: `sentinel_execution_strategy="pipelined"`,
   config `pipeline_mode` (+ `ssp_staleness`). Planning and forwarding are independent:
