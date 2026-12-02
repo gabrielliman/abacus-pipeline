@@ -21,7 +21,7 @@ arm_args() {
   case "$1" in
     mab) echo "--sentinel-execution-strategy mab --max-workers 64" ;;
     mabw256) echo "--sentinel-execution-strategy mab --max-workers 256" ;;
-    rec|wave|wave-*|*-adaptive) echo "--sentinel-execution-strategy pipelined --pipeline-mode $1 --max-workers 64" ;;
+    rec|wave|wave-*|auto-*|*-adaptive) echo "--sentinel-execution-strategy pipelined --pipeline-mode $1 --max-workers 64" ;;
     stream*|spec*|rec*) m=${1%%[0-9]*}; s=${1#$m}; echo "--sentinel-execution-strategy pipelined --pipeline-mode $m --ssp-staleness ${s:-0} --max-workers 64" ;;
     *) echo "unknown arm $1" >&2; exit 2 ;;
   esac
