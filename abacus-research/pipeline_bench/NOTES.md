@@ -148,3 +148,13 @@ inferior > -0,03.
   a vazão total sempre cresce com a concorrência, então segurar trabalho nunca ajuda. O caso que ele deve resolver
   (GPU real saturada, trabalho adiantado competindo com o caminho crítico; BioDEX 3 GPUs: wave 1,22x < rec 1,35x)
   só aparece com modelos reais -> camp3 (BioDEX 3 GPUs, BioDEX 1 GPU, CUAD 3 GPUs; seeds 10-14; 7 braços).
+- camp3 (5 seeds, 10-14; results/camp3_summary.txt). Speedup CUAD 3 GPUs / BioDEX 3 GPUs / BioDEX 1 GPU:
+  rec 1,28/1,22/1,16; stream1 1,33/1,30/1,23; wave 1,40/1,12/1,05; wave-stream 1,43/1,13/1,15;
+  wave-adaptive 1,32/1,12/1,07; wave-stream-adaptive 1,09/1,10/1,14.
+  - O adaptativo baixa a latência por chamada (BioDEX 1 GPU: wave 41,9 s -> 33,6 s) adiando 20-90 chamadas por run,
+    mas o tempo total não melhora: menos sobreposição compensa chamadas mais rápidas. No CUAD com 3 GPUs (latência
+    quase sem inflar, 7,6 -> 8,0 s) ele dispara à toa e derruba wave-stream de 1,43x para 1,09x. Latência por
+    chamada é o sinal errado; o que conta é o caminho crítico da rodada. Adaptativo descartado como está.
+  - Regra consistente nas duas campanhas (camp2 e camp3): plano com muitos operadores LLM em sequência (CUAD, 5 maps)
+    -> wave > rec e wave-stream/stream1 no topo; plano raso (BioDEX, 2 maps) -> rec > wave e stream1 no topo.
+  - Qualidade: sem perda sistemática; desvios de 5 seeds (ex. rec no CUAD -0,024) no nível do ruído do vLLM.

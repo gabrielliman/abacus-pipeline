@@ -75,7 +75,7 @@ svg .rl{fill:var(--ink)}
 {
 const MODELS = [["1.5B","--m1"],["7B","--m2"],["14B","--m3"],["mix","--m4"],["—","--m0"]];
 const MC = Object.fromEntries(MODELS);
-const ARMNAME = {mab:"MAB original (sequencial)",mabw256:"MAB, 256 workers",rec:"rec (por registro, exato)",wave:"wave (rodadas sobrepostas, exato)",stream0:"stream",stream1:"stream, staleness 1",stream2:"stream, staleness 2",spec1:"spec, staleness 1"};
+const ARMNAME = {mab:"MAB original (sequencial)",mabw256:"MAB, 256 workers",rec:"rec (por registro, exato)",wave:"wave (rodadas sobrepostas, exato)",stream0:"stream",stream1:"stream, staleness 1",stream2:"stream, staleness 2",spec1:"spec, staleness 1","wave-stream":"wave-stream (combinado)","wave-adaptive":"wave adaptativo","wave-stream-adaptive":"wave-stream adaptativo"};
 const esc = v => String(v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const $ = id => document.getElementById(id);
 const tip = $("tip");
