@@ -19,7 +19,7 @@ import re
 import sys
 import unicodedata
 
-ARMS = ["mab", "mabw256", "rec", "wave", "stream0", "stream1", "stream2", "spec1", "wave-stream", "wave-adaptive",
+ARMS = ["mab", "mabw256", "rec", "rec1", "wave", "stream0", "stream1", "stream2", "spec1", "wave-stream", "wave-adaptive",
         "wave-stream-adaptive", "auto-exact", "auto-fast"]
 OP_SHORT = {"MixtureOfAgentsConvert": "MoA", "MixtureOfAgentsFilter": "MoA", "CritiqueAndRefineConvert": "Critic",
             "CritiqueAndRefineFilter": "Critic", "LLMConvertBonded": "Bonded", "LLMFilter": "Filter",
@@ -138,6 +138,14 @@ def run_data(trace_path):
     return out
 
 
+def config_staleness(trace: str) -> int:
+    with open(trace, errors="replace") as f:
+        for line in f:
+            if '"pipelined_config"' in line:
+                return int(json.loads(line).get("staleness", 0))
+    return 0
+
+
 def main():
     out_dir, raws = sys.argv[1], sys.argv[2:]
     os.makedirs(out_dir, exist_ok=True)
@@ -153,13 +161,16 @@ def main():
             d = run_data(trace)
             if d is None:
                 continue
+            arm = m.group(1)
+            if arm == "rec" and config_staleness(trace) >= 1:  # CLI default was staleness 1 until 2026-12-02
+                arm = f"rec{config_staleness(trace)}"
             mf = glob.glob(os.path.join(run_dir, "opt-profiling-data", "*-metrics.json"))
             met = json.load(open(mf[0])) if mf else {}
             q = met.get("f1", met.get("rp@5"))
             seed = int(m.group(2))
             key = (g, seed)
             files.setdefault(key, {"group": g, "seed": seed, "runs": {}})
-            files[key]["runs"][m.group(1)] = {"opt_time": met.get("optimization_time"),
+            files[key]["runs"][arm] = {"opt_time": met.get("optimization_time"),
                                               "exec_time": met.get("plan_execution_time"), "quality": q,
                                               "quality_name": "F1" if "f1" in met else "rp@5", **d}
     index = []
