@@ -1,0 +1,7 @@
+stream1-s17	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 17 --sentinel-execution-strategy pipelined --pipeline-mode stream --ssp-staleness 1 --max-workers 64
+wave-stream-s17	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 17 --sentinel-execution-strategy pipelined --pipeline-mode wave-stream --max-workers 64
+auto-exact-s17	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 17 --sentinel-execution-strategy pipelined --pipeline-mode auto-exact --max-workers 64
+auto-fast-s17	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 17 --sentinel-execution-strategy pipelined --pipeline-mode auto-fast --max-workers 64
+mab-s17	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 17 --sentinel-execution-strategy mab --max-workers 64
+rec-s17	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 17 --sentinel-execution-strategy pipelined --pipeline-mode rec --max-workers 64
+wave-s17	--policy maxquality --val-examples 20 --test-examples 100 --sample-budget 150 --k 6 --j 4 --vllm-max-tokens 1024 --seed 17 --sentinel-execution-strategy pipelined --pipeline-mode wave --max-workers 64
